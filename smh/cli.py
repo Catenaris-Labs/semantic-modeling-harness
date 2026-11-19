@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 from . import __version__, trace as trace_mod
 from .check import Checker, size_of
 from .domain import Domain, DomainError
-from .runner import SubjectError
+from .runner import DEFAULT_TIMEOUT, SubjectError
 
 # How many cases `check` generates for an infinite domain when --sample is not given.
 DEFAULT_RANDOM_CASES = 1000
@@ -109,7 +109,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
     shrink = args.sample is not None and not args.no_shrink
 
-    checker = Checker(domain, semantics_cmd, judge_cmd, base)
+    timeout = args.timeout if args.timeout is not None else config.get("timeout", DEFAULT_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError(f'"timeout" must be a positive number of seconds, got {timeout!r}')
+    checker = Checker(domain, semantics_cmd, judge_cmd, base, timeout)
     semantics = checker.run_semantics(cases)
     passed = []
     if semantics_cmd is not None:
@@ -183,6 +186,9 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--only", nargs="+", metavar="NAME", help="check only these implementations")
     p.add_argument("--show", type=int, default=3, help="mismatches to print per implementation (default 3)")
     p.add_argument("--report", help="write every mismatch to this JSON file")
+    p.add_argument("--timeout", type=float,
+                   help=f'seconds each subject run may take (default: the config\'s "timeout", '
+                        f'else {DEFAULT_TIMEOUT:g})')
     p.add_argument("--no-shrink", action="store_true",
                    help="do not shrink counterexamples found among random cases")
     add_sampling(p)

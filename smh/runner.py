@@ -10,52 +10,154 @@ may report {"id": 7, "error": "..."} when the code under test fails.
 
 A judge is run the same way, but it is sent answers to judge and replies with
 {"id": 7, "verdict": "accept"} (see judge.py).
+
+Anything that would let a case go unchecked is an error, never a pass: a
+missing, repeated or unknown id, an output that is not an object, a crash or a
+timeout. When the subject crashes or hangs, the error names the case.
 """
 from __future__ import annotations
 
 import json
 import shlex
 import subprocess
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence
+
+DEFAULT_TIMEOUT = 600.0
+# A crash is narrowed down to one case by running halves of the cases again;
+# this bounds how many extra runs that may take.
+MAX_BISECT_RUNS = 40
 
 
 class SubjectError(RuntimeError):
     pass
 
 
-def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str] = None,
-                timeout: float = 600.0,
-                answer_keys: Sequence[str] = ("output", "error")) -> Dict[int, Dict[str, Any]]:
-    """Feed every case to `command` and return its answers keyed by case id.
+class _Run(NamedTuple):
+    returncode: Optional[int]  # None when it timed out
+    stdout: str
+    stderr: str
 
-    Each answer must carry an "id" and at least one of `answer_keys`.
-    """
-    case_list: List[Dict[str, Any]] = list(cases)
-    payload = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in case_list)
+
+def _text(data: Any) -> str:
+    if data is None:
+        return ""
+    return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+
+
+def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], timeout: float) -> _Run:
+    payload = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases)
     try:
         proc = subprocess.run(shlex.split(command), input=payload, capture_output=True,
                               text=True, encoding="utf-8", cwd=cwd, timeout=timeout)
     except FileNotFoundError as e:
         raise SubjectError(f"cannot start subject {command!r}: {e}") from e
     except subprocess.TimeoutExpired as e:
-        raise SubjectError(f"subject {command!r} did not finish within {timeout:.0f}s") from e
-    if proc.returncode != 0:
-        raise SubjectError(f"subject {command!r} exited with {proc.returncode}:\n{proc.stderr.strip()}")
+        return _Run(None, _text(e.stdout), _text(e.stderr))
+    return _Run(proc.returncode, proc.stdout, proc.stderr)
 
+
+def _answered_ids(stdout: str) -> set:
+    """Ids in whatever the subject managed to write, ignoring lines that do not parse."""
+    ids = set()
+    for line in stdout.splitlines():
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and "id" in obj and not isinstance(obj["id"], (dict, list)):
+            ids.add(obj["id"])
+    return ids
+
+
+def _describe(case: Dict[str, Any]) -> str:
+    return f'case {case["id"]}: {json.dumps(case["input"], ensure_ascii=False)}'
+
+
+def _tail(stderr: str, lines: int = 20) -> str:
+    kept = stderr.strip().splitlines()[-lines:]
+    return "\n".join(kept)
+
+
+def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], timeout: float) -> str:
+    """Narrow a crash down to one case, by running halves of the cases again."""
+    def crashes(sub: List[Dict[str, Any]]) -> bool:
+        return _run_once(command, sub, cwd, timeout).returncode != 0
+
+    suspects = cases
+    runs = 0
+    while len(suspects) > 1 and runs < MAX_BISECT_RUNS:
+        half = len(suspects) // 2
+        first, second = suspects[:half], suspects[half:]
+        runs += 1
+        if crashes(first):
+            suspects = first
+            continue
+        runs += 1
+        if crashes(second):
+            suspects = second
+            continue
+        return ("neither half of these cases crashes it on its own, so the cases affect each other: "
+                "does the subject keep state from one case to the next?")
+    if len(suspects) == 1:
+        return f"it crashes on {_describe(suspects[0])}"
+    return f"it crashes on one of {len(suspects)} cases, the first being {_describe(suspects[0])}"
+
+
+def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str] = None,
+                timeout: float = DEFAULT_TIMEOUT,
+                answer_keys: Sequence[str] = ("output", "error"),
+                locate: bool = True) -> Dict[int, Dict[str, Any]]:
+    """Feed every case to `command` and return its answers keyed by case id.
+
+    Each answer must carry an "id" and at least one of `answer_keys`. With
+    `locate`, a crash is narrowed down to the case that causes it (this runs
+    the subject again on parts of the cases).
+    """
+    case_list: List[Dict[str, Any]] = list(cases)
+    run = _run_once(command, case_list, cwd, timeout)
+
+    if run.returncode is None:
+        answered = _answered_ids(run.stdout)
+        pending = [c for c in case_list if c["id"] not in answered]
+        msg = f"subject {command!r} did not finish within {timeout:g}s; it answered {len(answered)} of {len(case_list)} cases"
+        if pending:
+            msg += f"; the first unanswered is {_describe(pending[0])}"
+        raise SubjectError(msg)
+
+    if run.returncode != 0:
+        msg = f"subject {command!r} exited with {run.returncode}"
+        if locate and len(case_list) > 1:
+            msg += "; " + _locate_crash(command, case_list, cwd, timeout)
+        elif len(case_list) == 1:
+            msg += f" on {_describe(case_list[0])}"
+        if run.stderr.strip():
+            msg += ":\n" + _tail(run.stderr)
+        raise SubjectError(msg)
+
+    expected = {c["id"] for c in case_list}
     answers: Dict[int, Dict[str, Any]] = {}
-    for line_no, line in enumerate(proc.stdout.splitlines(), 1):
+    for line_no, line in enumerate(run.stdout.splitlines(), 1):
         if not line.strip():
             continue
+        where = f"subject {command!r} line {line_no}"
         try:
             obj = json.loads(line)
         except json.JSONDecodeError as e:
-            raise SubjectError(f"subject {command!r} wrote invalid JSON on line {line_no}: {line!r}") from e
+            raise SubjectError(f"{where} is not valid JSON: {line!r}") from e
         if not isinstance(obj, dict) or "id" not in obj or not any(k in obj for k in answer_keys):
             wanted = " or ".join(f'"{k}"' for k in answer_keys)
-            raise SubjectError(f'subject {command!r} line {line_no} needs "id" and {wanted}: {line!r}')
-        answers[obj["id"]] = obj
+            raise SubjectError(f'{where} needs "id" and {wanted}: {line!r}')
+        i = obj["id"]
+        if not isinstance(i, int) or isinstance(i, bool) or i not in expected:
+            raise SubjectError(f"{where} answers id {json.dumps(i)}, which is not one of the cases sent")
+        if i in answers:
+            raise SubjectError(f"{where} answers case {i} a second time")
+        if "output" in obj and not isinstance(obj["output"], dict):
+            raise SubjectError(f'{where}: "output" must be a JSON object, got {json.dumps(obj["output"])}')
+        answers[i] = obj
 
-    missing = [c["id"] for c in case_list if c["id"] not in answers]
+    missing = [c for c in case_list if c["id"] not in answers]
     if missing:
-        raise SubjectError(f"subject {command!r} did not answer {len(missing)} case(s), first ids: {missing[:5]}")
+        raise SubjectError(f"subject {command!r} did not answer {len(missing)} case(s); "
+                           f"the first is {_describe(missing[0])}")
     return answers

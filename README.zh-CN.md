@@ -57,7 +57,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
   ...
 ```
 
-退出码：`0` 全部一致，`1` 有不一致，`2` 工具自身出错（比如被测对象启动不了）。
+退出码：`0` 全部一致，`1` 有不一致，`2` 检查没能完成：被测对象启动不了、崩溃、超时，或者漏答、重复回答、回答了不存在的用例。退出码 2 永远不算通过。崩溃时，报错会指出导致崩溃的用例；超时时，会指出第一个没回答的用例。
 
 ## 命令
 
@@ -91,7 +91,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 }
 ```
 
-命令在配置文件所在的目录下执行。
+命令在配置文件所在的目录下执行。每次运行一个被测对象最多 600 秒，可以在配置里写 `"timeout"`，或者用 `--timeout` 修改。
 
 ## 判定模式
 

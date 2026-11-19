@@ -140,8 +140,11 @@ smh check smh.json --report report.json
 ```
 
 Exit `0`: everything agrees. `1`: mismatches or rejections, all in
-`report.json`. `2`: the harness itself failed (a subject did not start, wrote
-bad JSON, skipped a case): fix that first, it is never a pass.
+`report.json`. `2`: the check could not be completed (a subject did not
+start, crashed, hung, wrote bad JSON, or skipped, repeated or invented a
+case): fix that first, it is never a pass. A crash message names the input
+that causes it, which is often itself a bug worth reporting; "the cases affect
+each other" means a probe keeps state between cases.
 
 ### 7. Triage every counterexample
 

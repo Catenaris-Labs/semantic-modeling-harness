@@ -27,7 +27,7 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--no-shrink]` | Check implementations. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink]` | Check implementations. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. |
 
 Infinite domains default to 1000 random cases (seed 0). Counterexamples found
@@ -40,6 +40,7 @@ among random cases are shrunk unless `--no-shrink`.
   "domain": "domain.json",
   "semantics": "lean/.lake/build/bin/my-semantics",
   "judge": "python3 judge.py",
+  "timeout": 60,
   "implementations": {
     "python": "python3 probe.py",
     "javascript": "node probe.js"
@@ -47,7 +48,8 @@ among random cases are shrunk unless `--no-shrink`.
 }
 ```
 
-At least one of `semantics` and `judge`. Commands run in the config's directory
+At least one of `semantics` and `judge`. `timeout` (seconds per subject run,
+default 600) is optional. Commands run in the config's directory
 and are split like a shell command line (no pipes or redirection).
 
 ## Domain types
@@ -69,8 +71,14 @@ The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...]}`
 ## Protocol
 
 One JSON object per line, UTF-8, both ways. All input is written at once and
-then stdin is closed. The subject must answer every id (any order) and exit 0.
-Stderr is ignored.
+then stdin is closed. The subject must answer every id exactly once (any
+order), with the integer id it was sent, and exit 0. `output` must be an
+object. Stderr is ignored, except that its last lines are shown on a crash.
+
+Exit 2 means the check could not be completed. On a crash smh reruns halves
+of the cases to name the one that crashes it; if neither half crashes alone,
+the subject keeps state between cases. On a timeout it names the first case
+left unanswered.
 
 - semantics and implementations: in `{"id": 7, "input": {...}}`, out
   `{"id": 7, "output": {...}}` or `{"id": 7, "error": "..."}`.

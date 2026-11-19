@@ -57,7 +57,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
   ...
 ```
 
-Exit codes: `0` everything agrees, `1` something disagrees, `2` the tool itself failed (for example, a subject could not be started).
+Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could not be completed: a subject did not start, crashed, timed out, or skipped, repeated or invented a case. Exit 2 is never a pass. For a crash, the error names the case that causes it; for a hang, the first case left unanswered.
 
 ## Commands
 
@@ -91,7 +91,7 @@ Put them in a config file:
 }
 ```
 
-Commands run in the directory that contains the config file.
+Commands run in the directory that contains the config file. Each subject run may take 600 seconds; set `"timeout"` in the config, or pass `--timeout`, to change it.
 
 ## Judge mode
 

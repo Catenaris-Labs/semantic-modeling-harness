@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import judge as judge_mod
 from .diff import diff
 from .domain import Domain
-from .runner import SubjectError, run_subject
+from .runner import DEFAULT_TIMEOUT, SubjectError, run_subject
 
 Failures = List[Dict[str, Any]]
 
@@ -23,25 +23,34 @@ def size_of(failure: Dict[str, Any]) -> Tuple[int, int]:
 
 
 class Checker:
-    def __init__(self, domain: Domain, semantics_cmd: Optional[str], judge_cmd: Optional[str], cwd: str):
+    def __init__(self, domain: Domain, semantics_cmd: Optional[str], judge_cmd: Optional[str], cwd: str,
+                 timeout: float = DEFAULT_TIMEOUT):
         self.domain = domain
+        self.timeout = timeout
         self.semantics_cmd = semantics_cmd
         self.judge_cmd = judge_cmd
         self.cwd = cwd
 
-    def run_semantics(self, cases: List[Dict[str, Any]]) -> Optional[Dict[int, Dict[str, Any]]]:
+    def run_semantics(self, cases: List[Dict[str, Any]],
+                      locate: bool = True) -> Optional[Dict[int, Dict[str, Any]]]:
         if self.semantics_cmd is None:
             return None
-        return run_subject(self.semantics_cmd, cases, cwd=self.cwd)
+        return run_subject(self.semantics_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate)
 
     def run(self, impl_cmd: str, cases: List[Dict[str, Any]],
-            semantics: Optional[Dict[int, Dict[str, Any]]] = None) -> Tuple[Failures, Failures]:
-        """(mismatches with the semantic model, answers the judge rejects)."""
+            semantics: Optional[Dict[int, Dict[str, Any]]] = None,
+            locate: bool = True) -> Tuple[Failures, Failures]:
+        """(mismatches with the semantic model, answers the judge rejects).
+
+        `locate` narrows a subject crash down to one case; shrinking turns it
+        off, since a crash there only means a candidate is not usable.
+        """
         if semantics is None:
-            semantics = self.run_semantics(cases)
-        impl = run_subject(impl_cmd, cases, cwd=self.cwd)
+            semantics = self.run_semantics(cases, locate)
+        impl = run_subject(impl_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate)
         mismatches = diff(cases, semantics, impl, self.domain.observe) if semantics is not None else []
-        rejected = (judge_mod.rejections(self.judge_cmd, cases, impl, cwd=self.cwd)
+        rejected = (judge_mod.rejections(self.judge_cmd, cases, impl, cwd=self.cwd,
+                                         timeout=self.timeout, locate=locate)
                     if self.judge_cmd is not None else [])
         return mismatches, rejected
 
@@ -73,7 +82,8 @@ class Checker:
             if not batch:
                 break
             try:
-                found = self.run(impl_cmd, [{"id": i, "input": c} for i, c in enumerate(batch)])[pick]
+                found = self.run(impl_cmd, [{"id": i, "input": c} for i, c in enumerate(batch)],
+                                 locate=False)[pick]
             except SubjectError:
                 break  # a subject that crashes on a smaller input: keep what we have
             still_failing = {f["id"] for f in found}
@@ -90,7 +100,7 @@ class Checker:
         if not changed:
             return
         try:
-            found = self.run(impl_cmd, [{"id": k, "input": current[k]} for k in changed])[pick]
+            found = self.run(impl_cmd, [{"id": k, "input": current[k]} for k in changed], locate=False)[pick]
         except SubjectError:
             return
         for f in found:

@@ -145,6 +145,90 @@ def write_config(tmp, config):
     return path
 
 
+# Each fake implementation reads the gate's cases and misbehaves in one way.
+# `answer(c)` is the correct gate answer, so only the misbehavior is checked.
+FAKE_PRELUDE = """import json, sys, time
+def runs(i):
+    d = i["decision"]
+    if d == "ask":
+        d = "allow" if i["approval"] == "granted" and i["hasAgent"] else "deny"
+    return d == "allow" and not any(i["guards"])
+def answer(c):
+    return {"id": c["id"], "output": {"runs": runs(c["input"])}}
+"""
+
+FAKES = {
+    "not_an_object": "for l in sys.stdin:\n    c = json.loads(l); print(json.dumps({'id': c['id'], 'output': True}))\n",
+    "answers_twice": "for l in sys.stdin:\n    c = json.loads(l); print(json.dumps(answer(c))); print(json.dumps(answer(c)))\n",
+    "unknown_id": "for l in sys.stdin:\n    c = json.loads(l); print(json.dumps(answer(c)))\nprint(json.dumps({'id': 999, 'output': {}}))\n",
+    "string_id": "for l in sys.stdin:\n    c = json.loads(l); a = answer(c); a['id'] = str(c['id']); print(json.dumps(a))\n",
+    # Crashes (like a segfault in C code) on exactly one input.
+    "crashes_on_one": ("for l in sys.stdin:\n    c = json.loads(l)\n"
+                       "    if c['input'] == {'decision': 'ask', 'approval': 'rejected', 'hasAgent': True, 'guards': [True, False]}:\n"
+                       "        sys.stderr.write('Segmentation fault\\n'); sys.exit(139)\n"
+                       "    print(json.dumps(answer(c)))\n"),
+    # Keeps state across cases: fails once it has seen 40 of them, whatever they are.
+    "leaks_state": ("seen = 0\nfor l in sys.stdin:\n    c = json.loads(l); seen += 1\n"
+                    "    if seen > 40: sys.exit(1)\n    print(json.dumps(answer(c)), flush=True)\n"),
+    # Hangs on one input after answering the cases before it.
+    "hangs_on_one": ("for l in sys.stdin:\n    c = json.loads(l)\n"
+                     "    if c['id'] == 50: time.sleep(60)\n"
+                     "    print(json.dumps(answer(c)), flush=True)\n"),
+}
+
+
+class RobustnessTest(unittest.TestCase):
+    """Anything that would let a case go unchecked is exit 2, and says which case."""
+
+    def check(self, fake, *args, config_extra=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(GATE, "domain.json"), tmp)
+            shutil.copy(os.path.join(GATE, "semantics.py"), tmp)
+            with open(os.path.join(tmp, "fake.py"), "w", encoding="utf-8") as f:
+                f.write(FAKE_PRELUDE + FAKES[fake])
+            config = write_config(tmp, {"domain": "domain.json", "semantics": "python3 semantics.py",
+                                        "implementations": {fake: "python3 fake.py"}, **(config_extra or {})})
+            return smh("check", config, *args)
+
+    def assertHarnessError(self, result, *fragments):
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        for fragment in fragments:
+            self.assertIn(fragment, result.stderr)
+
+    def test_output_must_be_an_object(self):
+        self.assertHarnessError(self.check("not_an_object"), '"output" must be a JSON object, got true')
+
+    def test_answering_a_case_twice_is_an_error(self):
+        self.assertHarnessError(self.check("answers_twice"), "answers case 0 a second time")
+
+    def test_unknown_id_is_an_error(self):
+        self.assertHarnessError(self.check("unknown_id"), "answers id 999, which is not one of the cases sent")
+
+    def test_id_must_be_the_number_sent(self):
+        self.assertHarnessError(self.check("string_id"), 'answers id "0"')
+
+    def test_crash_is_narrowed_down_to_the_case(self):
+        self.assertHarnessError(
+            self.check("crashes_on_one"), "exited with 139",
+            'it crashes on case 124: {"decision": "ask", "approval": "rejected", "hasAgent": true, "guards": [true, false]}',
+            "Segmentation fault")
+
+    def test_state_kept_between_cases_is_reported(self):
+        self.assertHarnessError(self.check("leaks_state"), "the cases affect each other",
+                                "keep state from one case to the next")
+
+    def test_hang_names_the_first_unanswered_case(self):
+        self.assertHarnessError(self.check("hangs_on_one", "--timeout", "2"),
+                                "did not finish within 2s", "it answered 50 of 126 cases",
+                                "the first unanswered is case 50:")
+
+    def test_timeout_from_config(self):
+        self.assertHarnessError(self.check("hangs_on_one", config_extra={"timeout": 2}), "did not finish within 2s")
+        self.assertHarnessError(self.check("hangs_on_one", config_extra={"timeout": "soon"}),
+                                '"timeout" must be a positive number')
+
+
 class JudgeTest(unittest.TestCase):
     def test_different_correct_answers_are_all_accepted(self):
         # lowest-first and highest-first pick different agents; both follow the rules.

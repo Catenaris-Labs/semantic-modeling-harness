@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional
 
-from .runner import SubjectError, run_subject
+from .runner import DEFAULT_TIMEOUT, SubjectError, run_subject
 
 VERDICTS = ("accept", "reject")
 
@@ -36,10 +36,11 @@ def requests(cases: Iterable[Dict[str, Any]], impl: Dict[int, Dict[str, Any]]) -
 
 
 def rejections(command: str, cases: Iterable[Dict[str, Any]], impl: Dict[int, Dict[str, Any]],
-               cwd: Optional[str] = None) -> List[Dict[str, Any]]:
+               cwd: Optional[str] = None, timeout: float = DEFAULT_TIMEOUT,
+               locate: bool = True) -> List[Dict[str, Any]]:
     """Every case whose answer the judge rejects."""
     msgs = requests(cases, impl)
-    verdicts = run_subject(command, msgs, cwd=cwd, answer_keys=("verdict",))
+    verdicts = run_subject(command, msgs, cwd=cwd, timeout=timeout, answer_keys=("verdict",), locate=locate)
     rejected = []
     for msg in msgs:
         i = msg["id"]
