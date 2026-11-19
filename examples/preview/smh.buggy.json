@@ -1,0 +1,7 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "implementations": {
+    "javascript-utf16": "node probe.js --utf16"
+  }
+}

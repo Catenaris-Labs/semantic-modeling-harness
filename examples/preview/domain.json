@@ -1,0 +1,7 @@
+{
+  "fields": {
+    "text": {"string": {}},
+    "limit": {"int": [0, null]}
+  },
+  "observe": ["preview"]
+}

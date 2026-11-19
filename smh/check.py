@@ -1,0 +1,98 @@
+"""Checking one implementation, and shrinking the counterexamples it fails on."""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import judge as judge_mod
+from .diff import diff
+from .domain import Domain
+from .runner import SubjectError, run_subject
+
+Failures = List[Dict[str, Any]]
+
+
+def _key(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def size_of(failure: Dict[str, Any]) -> Tuple[int, int]:
+    """Smaller inputs make better counterexamples; show them first."""
+    shown = failure.get("shrunk", failure)
+    return len(json.dumps(shown["input"], ensure_ascii=False)), failure["id"]
+
+
+class Checker:
+    def __init__(self, domain: Domain, semantics_cmd: Optional[str], judge_cmd: Optional[str], cwd: str):
+        self.domain = domain
+        self.semantics_cmd = semantics_cmd
+        self.judge_cmd = judge_cmd
+        self.cwd = cwd
+
+    def run_semantics(self, cases: List[Dict[str, Any]]) -> Optional[Dict[int, Dict[str, Any]]]:
+        if self.semantics_cmd is None:
+            return None
+        return run_subject(self.semantics_cmd, cases, cwd=self.cwd)
+
+    def run(self, impl_cmd: str, cases: List[Dict[str, Any]],
+            semantics: Optional[Dict[int, Dict[str, Any]]] = None) -> Tuple[Failures, Failures]:
+        """(mismatches with the semantic model, answers the judge rejects)."""
+        if semantics is None:
+            semantics = self.run_semantics(cases)
+        impl = run_subject(impl_cmd, cases, cwd=self.cwd)
+        mismatches = diff(cases, semantics, impl, self.domain.observe) if semantics is not None else []
+        rejected = (judge_mod.rejections(self.judge_cmd, cases, impl, cwd=self.cwd)
+                    if self.judge_cmd is not None else [])
+        return mismatches, rejected
+
+    def shrink(self, impl_cmd: str, failures: Failures, kind: str,
+               rounds: int = 60, per_input: int = 100) -> None:
+        """Reduce each failure's input while it still fails the same way.
+
+        Each round tries up to `per_input` smaller candidates for every input
+        still shrinking, in one batch per subject, and keeps the first one
+        that still fails. A shrunk counterexample is attached as
+        failure["shrunk"]; the original stays as it was.
+        """
+        pick = 0 if kind == "mismatch" else 1
+        current = [f["input"] for f in failures]
+        active = list(range(len(failures)))
+        for _ in range(rounds):
+            batch: List[Dict[str, Any]] = []
+            owner: List[int] = []
+            for k in active:
+                seen = {_key(current[k])}
+                for cand in self.domain.shrink(current[k]):
+                    if _key(cand) in seen:
+                        continue
+                    seen.add(_key(cand))
+                    batch.append(cand)
+                    owner.append(k)
+                    if len(seen) > per_input:
+                        break
+            if not batch:
+                break
+            try:
+                found = self.run(impl_cmd, [{"id": i, "input": c} for i, c in enumerate(batch)])[pick]
+            except SubjectError:
+                break  # a subject that crashes on a smaller input: keep what we have
+            still_failing = {f["id"] for f in found}
+            improved: List[int] = []
+            for i, (cand, k) in enumerate(zip(batch, owner)):
+                if i in still_failing and k not in improved:
+                    current[k] = cand
+                    improved.append(k)
+            active = improved
+            if not active:
+                break
+
+        changed = [k for k in range(len(failures)) if _key(current[k]) != _key(failures[k]["input"])]
+        if not changed:
+            return
+        try:
+            found = self.run(impl_cmd, [{"id": k, "input": current[k]} for k in changed])[pick]
+        except SubjectError:
+            return
+        for f in found:
+            shrunk = {key: value for key, value in f.items() if key != "id"}
+            failures[f["id"]]["shrunk"] = shrunk

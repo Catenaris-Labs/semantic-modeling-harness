@@ -1,0 +1,7 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "implementations": {
+    "counting": "python3 probe.py counting"
+  }
+}

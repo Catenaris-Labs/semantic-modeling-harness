@@ -1,0 +1,7 @@
+{
+  "domain": "domain.json",
+  "semantics": "lean/.lake/build/bin/gate-semantics",
+  "implementations": {
+    "javascript-buggy": "node impl_js/probe.js --buggy"
+  }
+}

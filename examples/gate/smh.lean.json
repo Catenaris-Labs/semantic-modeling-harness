@@ -1,0 +1,10 @@
+{
+  "domain": "domain.json",
+  "semantics": "lean/.lake/build/bin/gate-semantics",
+  "implementations": {
+    "python-reference-model": "python3 semantics.py",
+    "python": "python3 impl_python.py",
+    "javascript": "node impl_js/probe.js",
+    "c": "python3 impl_c/probe.py"
+  }
+}

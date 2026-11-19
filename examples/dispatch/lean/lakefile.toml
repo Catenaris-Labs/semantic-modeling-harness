@@ -1,0 +1,13 @@
+name = "dispatch"
+defaultTargets = ["dispatch-judge"]
+
+[[require]]
+name = "smh"
+path = "../../../lean"
+
+[[lean_lib]]
+name = "Dispatch"
+
+[[lean_exe]]
+name = "dispatch-judge"
+root = "Main"

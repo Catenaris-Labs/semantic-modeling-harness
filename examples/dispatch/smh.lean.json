@@ -1,0 +1,9 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "judge": "lean/.lake/build/bin/dispatch-judge",
+  "implementations": {
+    "lowest-first": "python3 probe.py lowest",
+    "highest-first": "python3 probe.py highest"
+  }
+}

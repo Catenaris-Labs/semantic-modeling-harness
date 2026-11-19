@@ -1,0 +1,13 @@
+name = "gate"
+defaultTargets = ["gate-semantics"]
+
+[[require]]
+name = "smh"
+path = "../../../lean"
+
+[[lean_lib]]
+name = "Gate"
+
+[[lean_exe]]
+name = "gate-semantics"
+root = "Main"

@@ -1,7 +1,7 @@
 """Compare what the semantic model predicts with what the code does."""
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 
 def view(answer: Dict[str, Any], observe: List[str]) -> Any:
@@ -35,6 +35,30 @@ def same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
+def first_difference(a: Any, b: Any, path: str = "") -> Optional[str]:
+    """Where two JSON values first differ, as a path like `steps[2].runs`.
+
+    None when they are the same. For a sequence of steps this names the first
+    step that went wrong.
+    """
+    if same(a, b):
+        return None
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in list(a) + [k for k in b if k not in a]:
+            if k not in a or k not in b:
+                return f"{path}.{k}" if path else k
+            sub = first_difference(a[k], b[k], f"{path}.{k}" if path else k)
+            if sub is not None:
+                return sub
+    if isinstance(a, list) and isinstance(b, list):
+        for i, (x, y) in enumerate(zip(a, b)):
+            sub = first_difference(x, y, f"{path}[{i}]")
+            if sub is not None:
+                return sub
+        return f"{path}[{min(len(a), len(b))}]"
+    return path
+
+
 def diff(cases: Iterable[Dict[str, Any]], semantics: Dict[int, Dict[str, Any]],
          impl: Dict[int, Dict[str, Any]], observe: List[str]) -> List[Dict[str, Any]]:
     """Every case where the two sides disagree on an observed field."""
@@ -48,6 +72,7 @@ def diff(cases: Iterable[Dict[str, Any]], semantics: Dict[int, Dict[str, Any]],
                 "input": case["input"],
                 "semantics": expected,
                 "implementation": actual,
+                "at": first_difference(expected, actual),
                 **({"implementationError": impl[i]["error"]} if "error" in impl[i] else {}),
                 **({"semanticsError": semantics[i]["error"]} if "error" in semantics[i] else {}),
             })

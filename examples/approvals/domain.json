@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+      "grant":  {"tool": {"enum": ["read", "write"]}},
+      "revoke": {"tool": {"enum": ["read", "write"]}},
+      "call":   {"tool": {"enum": ["read", "write"]}}
+    }}}}}
+  },
+  "observe": ["steps"]
+}

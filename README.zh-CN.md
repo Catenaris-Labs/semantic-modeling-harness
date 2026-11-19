@@ -29,7 +29,7 @@
 
 ## 快速开始
 
-需要 Python 3.9 以上，没有第三方依赖。例子另外用到 `node` 和 `cc`。
+需要 Python 3.9 以上，没有第三方依赖。例子另外用到 `node` 和 `cc`，Lean 的例子需要 Lean 4。
 
 ```bash
 python3 -m smh check examples/gate/smh.json
@@ -59,11 +59,11 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 
 退出码：`0` 全部一致，`1` 有不一致，`2` 工具自身出错（比如被测对象启动不了）。
 
-## 四个命令
+## 命令
 
 | 命令 | 作用 |
 |---|---|
-| `smh count <domain>` | 输入空间一共有多少种情况。 |
+| `smh count <domain>` | 输入空间一共有多少种情况，无限时输出 `infinite`。 |
 | `smh enumerate <domain>` | 把所有情况打印出来，每行一个。 |
 | `smh check <config>` | 用语义模型和/或判定器检查各个实现，报告不一致的地方。 |
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
@@ -74,8 +74,8 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 
 需要三样东西：
 
-1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`（闭区间）、`optional`、`list`（限定最大长度）、`record`。
-2. **语义模型**：一条命令，按上面的格式读输入、写输出。可以是 Lean 语义模型导出的可执行文件，也可以先用别的语言写一个参照版本。如果正确答案不止一个，就换成或者再加上一个**判定器**，见下一节。
+1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`、`optional`、`list`、`string`、`record`、`union`，详见 [docs/protocol.md](docs/protocol.md)。
+2. **语义模型**：一条命令，按上面的格式读输入、写输出。可以是用 `Smh` 库构建的 Lean 语义模型（见下文），也可以先用别的语言写一个参照版本。如果正确答案不止一个，就换成或者再加上一个**判定器**，见下一节。
 3. **实现**：一条或多条命令，同样的格式，内部调用真实代码。
 
 把它们写进一个配置文件：
@@ -135,6 +135,83 @@ REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
 
 判定模式只能发现违反规约的答案。规约写得松，有 bug 的答案也会被接受。
 
+## 无界输入和收缩
+
+字段没有上界时，输入空间就是无限的，比如 `{"int": [0, null]}`、`{"string": {}}`，或者不写 `maxLen` 的 `list`。这时 `smh count` 输出 `infinite`，`check` 不再穷举，而是按种子随机生成（默认 1000 个，可以用 `--sample N --seed S` 指定）。随机值里会混入各种语言处理不一致的边界值：整数界限（2^31、2^53、2^64 及其相邻值），以及 emoji、组合重音、NUL、引号、零宽空格这类字符。
+
+随机用例出现不一致时，`check` 会**收缩**反例：在同一个输入空间里不断尝试更小的输入（更短的列表和字符串、更接近 0 的整数、更靠前的枚举值），只要仍以同样的方式出错就保留，最后显示找到的最小反例。`--no-shrink` 可以关掉。
+
+`examples/preview` 里有一个 JavaScript 写的截断预览函数，按 UTF-16 单元而不是按字符计数。在 1000 个随机字符串里，`check` 找到 27 个不一致，并收缩成这一个：
+
+```bash
+python3 -m smh check examples/preview/smh.buggy.json
+```
+
+```
+MISMATCH  javascript-utf16: 27 of 1000 cases differ from the semantic model
+  input          {"text": "😀", "limit": 1}
+                 (shrunk from case 117; the original is in --report)
+  semantics      {"preview": "😀"}
+  implementation {"preview": "\ud83d\u2026"}
+```
+
+## 有状态的代码
+
+要检查“先做 A 再做 B”这样的序列，就把一个输入字段写成操作列表，操作用带标签的 `union` 描述：
+
+```json
+"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+  "grant":  {"tool": {"enum": ["read", "write"]}},
+  "revoke": {"tool": {"enum": ["read", "write"]}},
+  "call":   {"tool": {"enum": ["read", "write"]}}}}}}}
+```
+
+每个用例是一整段序列。语义模型和探针都从全新的状态开始重放，每一步给出一个输出。不一致时，报告会指出第一个出错的步骤。
+
+`examples/approvals` 里的审批记录按次数记授权，所以授权两次再撤销一次，权限还在。在任意长度的随机序列里，反例被收缩成四步：
+
+```bash
+python3 -m smh check examples/approvals/smh.buggy.json
+```
+
+```
+MISMATCH  counting: 97 of 1000 cases differ from the semantic model
+  input          {"steps": [{"op": "grant", "tool": "read"}, {"op": "grant", "tool": "read"}, {"op": "revoke", "tool": "read"}, {"op": "call", "tool": "read"}]}
+                 (shrunk from case 239; the original is in --report)
+  semantics      {"steps": [{}, {}, {}, {"runs": false}]}
+  implementation {"steps": [{}, {}, {}, {"runs": true}]}
+  differs at     steps[3].runs
+```
+
+## Lean 语义模型
+
+`lean/` 是一个小的 Lean 库 `Smh`，把 Lean 定义按本工具的协议跑起来。你证明定理用的定义，就是实际执行的定义：
+
+```lean
+def runs (i : Input) : Bool := resolve i = .allow && !i.guards.any id
+
+theorem guard_blocks (i : Input) (h : true ∈ i.guards) : runs i = false := by ...
+
+def main : IO Unit := Smh.serve semantics          -- 计算模式
+```
+
+判定模式下，写一个可判定的规约，用 `Smh.serveSpec Spec` 跑起来：判定器当且仅当 `Spec input output` 成立时接受。
+
+- `examples/gate/lean`：关卡的 Lean 语义模型，带三个已证明的定理。`smh.lean.json` 拿它检查 Python、JavaScript、C 三个实现，也拿它检查 Python 写的参照模型。
+- `examples/dispatch/lean`：调度器的规约，作为 Lean 判定器，带两个已证明的定理。它拒绝的 11 个答案和 Python 判定器完全相同。
+
+需要 Lean 4（版本见 `lean/lean-toolchain`）。在示例的 `lean/` 目录里运行 `lake build` 构建。
+
+## 让 agent 写语义模型
+
+`skills/semantic-modeling/` 是一个 agent skill（`SKILL.md` 和 `reference.md`），教 agent 用这个工具写语义模型：怎么划定被测单元、描述输入空间、写探针、用 Lean 写模型、追踪到源码，以及把每个反例归类为代码的 bug、模型的错误或者设置问题。它要求模型按预期行为来写，而不是照抄代码；也不允许为了消除不一致而随意修改模型。
+
+在 Claude Code 里使用，把这个目录复制或链接到 skills 目录：
+
+```bash
+ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
+```
+
 ## 追踪源码变化
 
 语义模型是照着某个版本的源码写的。源码一改，语义模型可能就过时了。`trace.json` 记录每个语义模型定义对应哪个文件的哪几行：
@@ -153,17 +230,20 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 ## 现在有什么，没有什么
 
 **已经有的**
-- 输入空间的枚举和抽样。
-- 语义模型与实现的对照检查（计算模式），带反例报告。
-- 判定器对实现答案的检查（判定模式），带拒绝原因。
+- 有限输入空间的穷举和抽样；无限输入空间的随机生成，带边界值。
+- 语义模型与实现的对照检查（计算模式），以及判定器检查（判定模式）。
+- 随机用例中反例的收缩。
+- 对操作序列的有状态检查，报告第一个出错的步骤。
+- 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。
+- 写语义模型的 agent skill（`skills/semantic-modeling/`）。
 - 源码片段的追踪和变化检测。
-- 两个示例：`gate` 用三种语言实现同一个关卡，`dispatch` 演示判定模式。以及端到端测试。
+- 四个示例：`gate`、`dispatch`、`approvals`、`preview`，以及端到端测试。
 
-**还没有的**
-- **从源码自动提取结构。** 现在语义模型要人来写。
-- **从 Lean 语义模型直接导出可执行的参照版本。** 示例里的语义模型是用 Python 写的参照版本。
-- **有状态的场景。** 现在每个输入是独立的一次调用，还不能检查“先做 A 再做 B”这样的序列。
-- **无限的输入空间。** 现在只支持有限、可枚举的输入。
+**局限**
+- **不做源码静态提取。** 由 agent（或人）读代码、按 skill 写模型，工具负责检查。工具本身不解析被测代码。
+- **收缩是贪心的。** 每次只改一处，所以可能停在一个小但不是最小的输入上，比如两个字段必须同时变小的时候。
+- **序列从全新状态逐个重放。** 不探索并发和交错执行。
+- **Lean 里的枚举类型需要手写 `FromJson` 实例**，从 JSON 字符串读取（见 `examples/gate/lean/Gate.lean`）。
 
 ## 运行测试
 

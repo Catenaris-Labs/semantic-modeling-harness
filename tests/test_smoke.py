@@ -10,9 +10,14 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(ROOT, "examples", "gate")
 DISPATCH = os.path.join(ROOT, "examples", "dispatch")
+APPROVALS = os.path.join(ROOT, "examples", "approvals")
+LAKE = shutil.which("lake") or (os.path.expanduser("~/.elan/bin/lake")
+                                if os.path.exists(os.path.expanduser("~/.elan/bin/lake")) else None)
 
 sys.path.insert(0, ROOT)
-from smh.diff import diff  # noqa: E402
+import itertools  # noqa: E402
+
+from smh.diff import diff, first_difference  # noqa: E402
 from smh.domain import Domain, DomainError  # noqa: E402
 
 
@@ -39,6 +44,58 @@ class DomainTest(unittest.TestCase):
     def test_unknown_type_is_rejected(self):
         with self.assertRaises(DomainError):
             Domain({"fields": {"x": {"float": [0, 1]}}, "observe": ["y"]})
+
+    def test_enumeration_order_is_the_cartesian_product(self):
+        # Case ids must stay stable: the last field and the last list element vary fastest.
+        domain = Domain({"fields": {"a": {"enum": ["x", "y"]},
+                                    "b": {"list": {"of": {"int": [0, 2]}, "maxLen": 2}}}})
+        lists = [list(c) for n in range(3) for c in itertools.product(range(3), repeat=n)]
+        expected = [{"a": a, "b": b} for a in ["x", "y"] for b in lists]
+        self.assertEqual([c["input"] for c in domain.cases()], expected)
+
+    def test_union_values(self):
+        domain = Domain({"fields": {"s": {"union": {"tag": "op", "cases": {
+            "push": {"x": {"int": [0, 1]}}, "pop": {}}}}}})
+        self.assertEqual([c["input"]["s"] for c in domain.cases()],
+                         [{"op": "push", "x": 0}, {"op": "push", "x": 1}, {"op": "pop"}])
+
+    def test_unbounded_domain_is_infinite_and_sampled_reproducibly(self):
+        domain = Domain({"fields": {"n": {"int": [3, None]}, "s": {"string": {"minLen": 1}},
+                                    "xs": {"list": {"of": {"bool": True}, "minLen": 2}}}})
+        self.assertIsNone(domain.size())
+        with self.assertRaises(DomainError):
+            next(domain.cases())
+        cases = list(domain.sample(300, seed=7))
+        self.assertEqual(cases, list(domain.sample(300, seed=7)))
+        self.assertEqual([c["id"] for c in cases], list(range(300)))
+        for c in cases:
+            i = c["input"]
+            self.assertIsInstance(i["n"], int)
+            self.assertGreaterEqual(i["n"], 3)
+            self.assertGreaterEqual(len(i["s"]), 1)
+            self.assertGreaterEqual(len(i["xs"]), 2)
+        # Boundary values are mixed in.
+        self.assertTrue(any(c["input"]["n"] == 2 ** 31 for c in cases) or
+                        any(c["input"]["n"] > 2 ** 30 for c in cases))
+        self.assertTrue(any(ch in "😀中é\u200b" for c in cases for ch in c["input"]["s"]))
+
+    def test_shrinking_stays_in_the_domain_and_gets_smaller(self):
+        domain = Domain({"fields": {"n": {"int": [3, None]},
+                                    "xs": {"list": {"of": {"enum": ["a", "b"]}, "minLen": 1}}}})
+        value = {"n": 1000, "xs": ["b", "b", "a"]}
+        candidates = list(domain.shrink(value))
+        self.assertTrue(candidates)
+        self.assertNotIn(value, candidates)
+        for c in candidates:
+            self.assertGreaterEqual(c["n"], 3)
+            self.assertGreaterEqual(len(c["xs"]), 1)
+            self.assertTrue(c["n"] < value["n"] or len(c["xs"]) < 3 or c["xs"] < value["xs"])
+        self.assertIn({"n": 3, "xs": ["b", "b", "a"]}, candidates)
+        self.assertIn({"n": 1000, "xs": ["b"]}, candidates)
+
+    def test_count_prints_infinite(self):
+        result = smh("count", "examples/approvals/domain.json")
+        self.assertEqual(result.stdout.strip(), "infinite")
 
 
 class CheckTest(unittest.TestCase):
@@ -184,6 +241,79 @@ class JudgeTest(unittest.TestCase):
         self.assertIn('"observe" list', result.stderr)
 
 
+class StatefulTest(unittest.TestCase):
+    def test_correct_store_agrees_on_random_sequences(self):
+        result = smh("check", "examples/approvals/smh.json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1000 random cases (seed 0)", result.stdout)
+
+    def test_counting_bug_shrinks_to_grant_grant_revoke_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "report.json")
+            result = smh("check", "examples/approvals/smh.buggy.json", "--report", report)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("differs at     steps[3].runs", result.stdout)
+            with open(report, encoding="utf-8") as f:
+                mismatches = json.load(f)["counting"]["mismatches"]
+        shrunk = [m["shrunk"] for m in mismatches if "shrunk" in m]
+        self.assertTrue(shrunk)
+        smallest = min(shrunk, key=lambda m: len(m["input"]["steps"]))
+        self.assertEqual([s["op"] for s in smallest["input"]["steps"]], ["grant", "grant", "revoke", "call"])
+        self.assertEqual(smallest["at"], "steps[3].runs")
+
+    def test_no_shrink(self):
+        result = smh("check", "examples/approvals/smh.buggy.json", "--no-shrink")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("shrunk from", result.stdout)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class UnboundedStringTest(unittest.TestCase):
+    def test_code_point_preview_agrees(self):
+        result = smh("check", "examples/preview/smh.json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_utf16_bug_is_found_and_shrunk_to_one_emoji(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "report.json")
+            result = smh("check", "examples/preview/smh.buggy.json", "--report", report)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            with open(report, encoding="utf-8") as f:
+                mismatches = json.load(f)["javascript-utf16"]["mismatches"]
+        self.assertIn('{"text": "😀", "limit": 1}', result.stdout)
+        self.assertTrue(any(m.get("shrunk", {}).get("input") == {"text": "😀", "limit": 1} for m in mismatches))
+
+
+@unittest.skipUnless(LAKE, "Lean (lake) is not installed")
+class LeanTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for example in ("gate", "dispatch"):
+            build = subprocess.run([LAKE, "build"], cwd=os.path.join(ROOT, "examples", example, "lean"),
+                                   capture_output=True, text=True)
+            if build.returncode != 0:
+                raise AssertionError(f"lake build failed for {example}:\n{build.stdout}{build.stderr}")
+
+    def test_lean_semantic_model_agrees_with_the_reference_and_implementations(self):
+        result = smh("check", "examples/gate/smh.lean.json", "--only", "python-reference-model", "python")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ok        python-reference-model", result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_lean_semantic_model_finds_the_gate_bug(self):
+        result = smh("check", "examples/gate/smh.lean.buggy.json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("4 of 126 cases differ", result.stdout)
+
+    def test_lean_spec_judge_accepts_correct_and_rejects_buggy(self):
+        self.assertEqual(smh("check", "examples/dispatch/smh.lean.json").returncode, 0)
+        lean = smh("check", "examples/dispatch/smh.lean.buggy.json", "--report", os.devnull)
+        python = smh("check", "examples/dispatch/smh.buggy.json")
+        self.assertEqual(lean.returncode, 1)
+        self.assertIn("the judge rejects 11 of 60 answers", lean.stdout)
+        self.assertIn("the judge rejects 11 of 60 answers", python.stdout)
+
+
 class DiffTest(unittest.TestCase):
     def check(self, semantics_out, impl_out):
         cases = [{"id": 0, "input": {}}]
@@ -205,6 +335,14 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(self.check({"x": None}, {"x": None}), [])
         self.assertEqual(self.check({"x": {"a": [True, "s"]}}, {"x": {"a": [True, "s"]}}), [])
         self.assertEqual(self.check({}, {}), [])
+
+    def test_first_difference_names_the_step(self):
+        a = {"steps": [{}, {"runs": False}, {"runs": True}]}
+        self.assertIsNone(first_difference(a, a))
+        self.assertEqual(first_difference(a, {"steps": [{}, {"runs": True}, {"runs": True}]}), "steps[1].runs")
+        self.assertEqual(first_difference(a, {"steps": [{}, {"runs": False}]}), "steps[2]")
+        self.assertEqual(first_difference({"x": True}, {"x": 1}), "x")
+        self.assertEqual(first_difference({"x": None}, {}), "x")
 
     def test_unobserved_fields_are_ignored(self):
         self.assertEqual(self.check({"x": True, "debug": 1}, {"x": True}), [])

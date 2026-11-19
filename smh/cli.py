@@ -7,10 +7,13 @@ import os
 import sys
 from typing import Any, Dict, List
 
-from . import __version__, judge as judge_mod, trace as trace_mod
-from .diff import diff
+from . import __version__, trace as trace_mod
+from .check import Checker, size_of
 from .domain import Domain, DomainError
-from .runner import SubjectError, run_subject
+from .runner import SubjectError
+
+# How many cases `check` generates for an infinite domain when --sample is not given.
+DEFAULT_RANDOM_CASES = 1000
 
 
 def _cases(domain: Domain, args: argparse.Namespace) -> List[Dict[str, Any]]:
@@ -20,19 +23,59 @@ def _cases(domain: Domain, args: argparse.Namespace) -> List[Dict[str, Any]]:
 
 
 def cmd_count(args: argparse.Namespace) -> int:
-    print(Domain.load(args.domain).size())
+    size = Domain.load(args.domain).size()
+    print("infinite" if size is None else size)
     return 0
 
 
 def cmd_enumerate(args: argparse.Namespace) -> int:
     for case in _cases(Domain.load(args.domain), args):
-        print(json.dumps(case, ensure_ascii=False))
+        print(_json(case))
     return 0
 
 
+def _json(value: Any, **kw: Any) -> str:
+    """JSON that keeps non-ASCII text readable, but escapes what UTF-8 cannot
+    hold (a lone UTF-16 surrogate, as JavaScript produces when it cuts an
+    emoji in half)."""
+    text = json.dumps(value, ensure_ascii=False, **kw)
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return json.dumps(value, ensure_ascii=True, **kw)
+
+
 def _show(label: str, value: Any) -> None:
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = value if isinstance(value, str) and label in ("", "reason", "differs at") else _json(value)
     print(f"  {label:<15}{text}")
+
+
+def _show_failure(f: Dict[str, Any], fields: List[str]) -> None:
+    shown = f.get("shrunk", f)
+    _show("input", shown["input"])
+    if "shrunk" in f:
+        _show("", f"(shrunk from case {f['id']}; the original is in --report)")
+    for field in fields:
+        _show(field, shown[field])
+    at = shown.get("at")
+    if at and ("." in at or "[" in at):
+        _show("differs at", at)
+
+
+def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str], show: int) -> None:
+    print(title)
+    # Several failures often shrink to the same input; print it once.
+    printed: set = set()
+    for f in sorted(failures, key=size_of):
+        if len(printed) >= show:
+            break
+        key = json.dumps(f.get("shrunk", f)["input"], sort_keys=True)
+        if key not in printed:
+            printed.add(key)
+            _show_failure(f, fields)
+    if len(failures) > len(printed):
+        print(f"  ... {len(failures) - len(printed)} more (see --report)")
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -54,9 +97,20 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"unknown implementation(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
 
+    if not domain.finite and args.sample is None:
+        args.sample = DEFAULT_RANDOM_CASES
     cases = _cases(domain, args)
-    semantics = run_subject(semantics_cmd, cases, cwd=base) if semantics_cmd is not None else None
-    scope = f"{len(cases)} of {domain.size()} cases" if args.sample is not None else f"all {len(cases)} cases"
+    if not domain.finite:
+        scope = f"{len(cases)} random cases (seed {args.seed})"
+    elif args.sample is not None:
+        scope = f"{len(cases)} of {domain.size()} cases"
+    else:
+        scope = f"all {len(cases)} cases"
+    # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
+    shrink = args.sample is not None and not args.no_shrink
+
+    checker = Checker(domain, semantics_cmd, judge_cmd, base)
+    semantics = checker.run_semantics(cases)
     passed = []
     if semantics_cmd is not None:
         passed.append("agrees with the semantic model")
@@ -66,27 +120,21 @@ def cmd_check(args: argparse.Namespace) -> int:
     failed = False
     report: Dict[str, Any] = {}
     for name in names:
-        impl = run_subject(config["implementations"][name], cases, cwd=base)
-        mismatches = diff(cases, semantics, impl, domain.observe) if semantics is not None else []
-        rejected = judge_mod.rejections(judge_cmd, cases, impl, cwd=base) if judge_cmd is not None else []
+        impl_cmd = config["implementations"][name]
+        mismatches, rejected = checker.run(impl_cmd, cases, semantics)
+        if shrink:
+            for kind, failures in (("mismatch", mismatches), ("rejection", rejected)):
+                if failures:
+                    # Shrink a few more than are shown: several often shrink to the same input.
+                    checker.shrink(impl_cmd, sorted(failures, key=size_of)[:args.show * 3], kind)
         report[name] = {"mismatches": mismatches, "rejections": rejected}
 
         if mismatches:
-            print(f"MISMATCH  {name}: {len(mismatches)} of {len(cases)} cases differ from the semantic model")
-            for m in mismatches[:args.show]:
-                _show("input", m["input"])
-                _show("semantics", m["semantics"])
-                _show("implementation", m["implementation"])
-            if len(mismatches) > args.show:
-                print(f"  ... {len(mismatches) - args.show} more (see --report)")
+            _print_failures(f"MISMATCH  {name}: {len(mismatches)} of {len(cases)} cases differ from the semantic model",
+                            mismatches, ["semantics", "implementation"], args.show)
         if rejected:
-            print(f"REJECTED  {name}: the judge rejects {len(rejected)} of {len(cases)} answers")
-            for r in rejected[:args.show]:
-                _show("input", r["input"])
-                _show("implementation", r["implementation"])
-                _show("reason", r["reason"])
-            if len(rejected) > args.show:
-                print(f"  ... {len(rejected) - args.show} more (see --report)")
+            _print_failures(f"REJECTED  {name}: the judge rejects {len(rejected)} of {len(cases)} answers",
+                            rejected, ["implementation", "reason"], args.show)
         if mismatches or rejected:
             failed = True
         else:
@@ -94,7 +142,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}")
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
-            json.dump(report, f, ensure_ascii=False, indent=2)
+            f.write(_json(report, indent=2) + "\n")
     return 1 if failed else 0
 
 
@@ -116,7 +164,9 @@ def main(argv: List[str] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_sampling(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--sample", type=int, help="check this many randomly chosen cases instead of all")
+        p.add_argument("--sample", type=int,
+                       help="check this many randomly chosen cases instead of all "
+                            f"(infinite domains: default {DEFAULT_RANDOM_CASES})")
         p.add_argument("--seed", type=int, default=0, help="seed for --sample (default 0)")
 
     p = sub.add_parser("count", help="number of cases in a domain")
@@ -133,6 +183,8 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--only", nargs="+", metavar="NAME", help="check only these implementations")
     p.add_argument("--show", type=int, default=3, help="mismatches to print per implementation (default 3)")
     p.add_argument("--report", help="write every mismatch to this JSON file")
+    p.add_argument("--no-shrink", action="store_true",
+                   help="do not shrink counterexamples found among random cases")
     add_sampling(p)
     p.set_defaults(func=cmd_check)
 

@@ -34,7 +34,7 @@ def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str
     payload = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in case_list)
     try:
         proc = subprocess.run(shlex.split(command), input=payload, capture_output=True,
-                              text=True, cwd=cwd, timeout=timeout)
+                              text=True, encoding="utf-8", cwd=cwd, timeout=timeout)
     except FileNotFoundError as e:
         raise SubjectError(f"cannot start subject {command!r}: {e}") from e
     except subprocess.TimeoutExpired as e:

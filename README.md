@@ -29,7 +29,7 @@ Anything that can read a line of JSON and write a line of JSON can be plugged in
 
 ## Quick start
 
-Requires Python 3.9 or later, with no third-party dependencies. The examples also use `node` and `cc`.
+Requires Python 3.9 or later, with no third-party dependencies. The examples also use `node` and `cc`, and the Lean examples use Lean 4.
 
 ```bash
 python3 -m smh check examples/gate/smh.json
@@ -63,7 +63,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the tool itself 
 
 | Command | What it does |
 |---|---|
-| `smh count <domain>` | How many cases the input domain has. |
+| `smh count <domain>` | How many cases the input domain has, or `infinite`. |
 | `smh enumerate <domain>` | Print every case, one per line. |
 | `smh check <config>` | Check each implementation against the semantic model and/or the judge, and report disagreements. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
@@ -74,8 +74,8 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the tool itself 
 
 You need three things:
 
-1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int` (a closed range), `optional`, `list` (with a maximum length) and `record`.
-2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be an executable exported from a Lean semantic model, or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see the next section).
+1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `optional`, `list`, `string`, `record` and `union`; see [docs/protocol.md](docs/protocol.md).
+2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be a Lean semantic model built with the `Smh` library (see below), or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see the next section).
 3. **Implementations**: one or more commands in the same format that call the real code.
 
 Put them in a config file:
@@ -135,6 +135,83 @@ In Lean, a judge is usually `decide` applied to the specification: `def judge (i
 
 Judge mode can only find answers that break the specification. If the specification is loose, a buggy answer can still be accepted.
 
+## Unbounded inputs and shrinking
+
+A field with no upper bound makes the domain infinite: `{"int": [0, null]}`, `{"string": {}}`, or a `list` without `maxLen`. `smh count` then prints `infinite`, and `check` generates random cases from a seed instead of enumerating (1000 by default; `--sample N --seed S` to choose). Random values are mixed with boundary values that languages treat differently: integer limits (2^31, 2^53, 2^64 and their neighbors), and characters such as emoji, combining accents, NUL, quotes and zero-width spaces.
+
+When random cases fail, `check` **shrinks** the counterexamples: it keeps trying smaller inputs from the same domain (shorter lists and strings, integers closer to 0, earlier enum values) while they still fail the same way, and shows the smallest it finds. `--no-shrink` turns this off.
+
+`examples/preview` has a JavaScript preview function that counts UTF-16 units instead of characters. Among 1000 random strings, `check` finds 27 failures and shrinks them to this one:
+
+```bash
+python3 -m smh check examples/preview/smh.buggy.json
+```
+
+```
+MISMATCH  javascript-utf16: 27 of 1000 cases differ from the semantic model
+  input          {"text": "😀", "limit": 1}
+                 (shrunk from case 117; the original is in --report)
+  semantics      {"preview": "😀"}
+  implementation {"preview": "\ud83d\u2026"}
+```
+
+## Stateful code
+
+To check sequences such as "do A, then B", make one input field a list of operations, using a tagged `union`:
+
+```json
+"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+  "grant":  {"tool": {"enum": ["read", "write"]}},
+  "revoke": {"tool": {"enum": ["read", "write"]}},
+  "call":   {"tool": {"enum": ["read", "write"]}}}}}}}
+```
+
+Each case is one whole sequence. The semantic model and the probe both replay it from a fresh state and answer with one output per step. When they disagree, the report names the first step that differs.
+
+`examples/approvals` has an approval store that counts grants, so a single revoke does not undo two grants. Over random sequences of any length, the counterexample shrinks to four steps:
+
+```bash
+python3 -m smh check examples/approvals/smh.buggy.json
+```
+
+```
+MISMATCH  counting: 97 of 1000 cases differ from the semantic model
+  input          {"steps": [{"op": "grant", "tool": "read"}, {"op": "grant", "tool": "read"}, {"op": "revoke", "tool": "read"}, {"op": "call", "tool": "read"}]}
+                 (shrunk from case 239; the original is in --report)
+  semantics      {"steps": [{}, {}, {}, {"runs": false}]}
+  implementation {"steps": [{}, {}, {}, {"runs": true}]}
+  differs at     steps[3].runs
+```
+
+## Lean semantic models
+
+`lean/` is a small Lean library, `Smh`, that serves Lean definitions in the harness protocol. The definitions you prove theorems about are the ones that run:
+
+```lean
+def runs (i : Input) : Bool := resolve i = .allow && !i.guards.any id
+
+theorem guard_blocks (i : Input) (h : true ∈ i.guards) : runs i = false := by ...
+
+def main : IO Unit := Smh.serve semantics          -- compute mode
+```
+
+For judge mode, write a decidable specification and serve it with `Smh.serveSpec Spec`: the judge accepts an answer exactly when `Spec input output` holds.
+
+- `examples/gate/lean`: the gate as a Lean model with three proved theorems. `smh.lean.json` checks the Python, JavaScript and C implementations against it, and also checks the Python reference model against it.
+- `examples/dispatch/lean`: the dispatcher's specification as a Lean judge, with two proved theorems about it. It rejects the same 11 answers as the Python judge.
+
+Requires Lean 4 (the version is in `lean/lean-toolchain`). Build with `lake build` in the example's `lean/` folder.
+
+## Writing semantic models with an agent
+
+`skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, and triage each counterexample as a bug in the code, in the model, or in the setup. It insists that the model is written from the intended behavior rather than copied from the code, and that the model is never changed just to make a mismatch go away.
+
+To use it with Claude Code, copy or link the folder into a skills directory:
+
+```bash
+ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
+```
+
 ## Tracking source changes
 
 A semantic model is written from one version of the source. When the source changes, the model may be out of date. `trace.json` records which lines of which file each semantic model definition corresponds to:
@@ -153,17 +230,20 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 ## What exists and what does not
 
 **What exists**
-- Enumeration and sampling of input domains.
-- Checking implementations against a semantic model (compute mode), with counterexample reports.
-- Checking implementation answers with a judge (judge mode), with reasons for each rejection.
+- Finite domains, enumerated in full or sampled; infinite domains, generated at random with boundary values.
+- Checking implementations against a semantic model (compute mode), and with a judge (judge mode).
+- Shrinking counterexamples found among random cases.
+- Stateful checks over sequences of operations, with the first differing step reported.
+- Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
+- An agent skill for writing semantic models (`skills/semantic-modeling/`).
 - Tracking source spans and detecting changes.
-- Two examples, `gate` (one gate in three languages) and `dispatch` (judge mode), plus end-to-end tests.
+- Four examples, `gate`, `dispatch`, `approvals` and `preview`, plus end-to-end tests.
 
-**What does not exist yet**
-- **Extracting structure from source automatically.** Semantic models are written by hand for now.
-- **Exporting an executable reference version directly from a Lean semantic model.** The semantic models in the examples are reference versions written in Python.
-- **Stateful scenarios.** Each input is one independent call; sequences such as "do A, then B" cannot be checked yet.
-- **Infinite input domains.** Only finite, enumerable inputs are supported.
+**Limits**
+- **No static extraction from source.** An agent (or a person) reads the code and writes the model, guided by the skill; the harness then checks it. Nothing parses the code under test.
+- **Shrinking is greedy.** It changes one thing at a time, so it can stop at an input that is small but not the smallest (for example when two fields must shrink together).
+- **Sequences are replayed one at a time from a fresh state.** Concurrency and interleavings are not explored.
+- **Lean enumerations need hand-written `FromJson` instances** that read JSON strings (see `examples/gate/lean/Gate.lean`).
 
 ## Running the tests
 
