@@ -1,0 +1,7 @@
+{
+  "fields": {
+    "busy": {"list": {"of": {"bool": true}, "maxLen": 3}},
+    "reserved": {"optional": {"int": [0, 2]}}
+  },
+  "observe": ["queued"]
+}

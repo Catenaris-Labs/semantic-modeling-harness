@@ -1,0 +1,9 @@
+{
+  "fields": {
+    "decision": {"enum": ["allow", "deny", "ask"]},
+    "approval": {"optional": {"enum": ["granted", "rejected"]}},
+    "hasAgent": {"bool": true},
+    "guards": {"list": {"of": {"bool": true}, "maxLen": 2}}
+  },
+  "observe": ["runs"]
+}

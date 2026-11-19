@@ -1,0 +1,8 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "judge": "python3 judge.py",
+  "implementations": {
+    "ignores-reserved": "python3 probe.py buggy"
+  }
+}

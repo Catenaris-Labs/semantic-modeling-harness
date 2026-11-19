@@ -1,0 +1,9 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "judge": "python3 judge.py",
+  "implementations": {
+    "lowest-first": "python3 probe.py lowest",
+    "highest-first": "python3 probe.py highest"
+  }
+}

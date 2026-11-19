@@ -1,0 +1,35 @@
+[
+  {
+    "semantics": "runs",
+    "source": {
+      "path": "impl_js/gate.js",
+      "lines": [
+        4,
+        13
+      ],
+      "sha256": "f0b4766d535bcd74d61d18e7962b33954e30388f783422e5ccfb2c7bd1f8f208"
+    }
+  },
+  {
+    "semantics": "runs",
+    "source": {
+      "path": "impl_c/gate.c",
+      "lines": [
+        8,
+        20
+      ],
+      "sha256": "f31a4d3aed446509b90ebf59d92941afd6ef3bcb58b279efe9091dd4a8a5af55"
+    }
+  },
+  {
+    "semantics": "runs",
+    "source": {
+      "path": "impl_python.py",
+      "lines": [
+        10,
+        23
+      ],
+      "sha256": "8ea99d0b2e5e61435c1332eefc62961394131181228b1735b54376d6ae07baac"
+    }
+  }
+]
