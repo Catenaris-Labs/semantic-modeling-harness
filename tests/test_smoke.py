@@ -117,7 +117,7 @@ class CheckTest(unittest.TestCase):
             result = smh("check", "examples/gate/smh.buggy.json", "--report", report)
             self.assertEqual(result.returncode, 1)
             with open(report, encoding="utf-8") as f:
-                mismatches = json.load(f)["javascript-buggy"]["mismatches"]
+                mismatches = json.load(f)["results"]["javascript-buggy"]["mismatches"]
         self.assertEqual(len(mismatches), 4)
         for m in mismatches:
             # The bug: an approved call runs even though a guard said no.
@@ -244,7 +244,7 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("REJECTED  ignores-reserved", result.stdout)
             with open(report, encoding="utf-8") as f:
-                found = json.load(f)["ignores-reserved"]
+                found = json.load(f)["results"]["ignores-reserved"]
         self.assertTrue(found["rejections"])
         for r in found["rejections"]:
             # The bug: the reserved agent gets the call.
@@ -325,6 +325,27 @@ class JudgeTest(unittest.TestCase):
         self.assertIn('"observe" list', result.stderr)
 
 
+class ReportTest(unittest.TestCase):
+    def test_report_says_what_was_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "report.json")
+            smh("check", "examples/dispatch/smh.json", "--report", report)
+            smh_random = os.path.join(tmp, "random.json")
+            smh("check", "examples/approvals/smh.json", "--report", smh_random, "--seed", "3")
+            with open(report, encoding="utf-8") as f:
+                exhaustive = json.load(f)
+            with open(smh_random, encoding="utf-8") as f:
+                random_run = json.load(f)
+        run = exhaustive["run"]
+        self.assertEqual((run["mode"], run["cases"], run["domainSize"], run["seed"]), ("exhaustive", 60, 60, None))
+        self.assertEqual(run["observe"], ["queued"])
+        self.assertEqual(run["judge"], "python3 judge.py")
+        self.assertEqual(exhaustive["results"]["lowest-first"],
+                         {"command": "python3 probe.py lowest", "mismatches": [], "rejections": []})
+        run = random_run["run"]
+        self.assertEqual((run["mode"], run["cases"], run["domainSize"], run["seed"]), ("random", 1000, None, 3))
+
+
 class StatefulTest(unittest.TestCase):
     def test_correct_store_agrees_on_random_sequences(self):
         result = smh("check", "examples/approvals/smh.json")
@@ -338,7 +359,7 @@ class StatefulTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("differs at     steps[3].runs", result.stdout)
             with open(report, encoding="utf-8") as f:
-                mismatches = json.load(f)["counting"]["mismatches"]
+                mismatches = json.load(f)["results"]["counting"]["mismatches"]
         shrunk = [m["shrunk"] for m in mismatches if "shrunk" in m]
         self.assertTrue(shrunk)
         smallest = min(shrunk, key=lambda m: len(m["input"]["steps"]))
@@ -363,7 +384,7 @@ class UnboundedStringTest(unittest.TestCase):
             result = smh("check", "examples/preview/smh.buggy.json", "--report", report)
             self.assertEqual(result.returncode, 1, result.stderr)
             with open(report, encoding="utf-8") as f:
-                mismatches = json.load(f)["javascript-utf16"]["mismatches"]
+                mismatches = json.load(f)["results"]["javascript-utf16"]["mismatches"]
         self.assertIn('{"text": "😀", "limit": 1}', result.stdout)
         self.assertTrue(any(m.get("shrunk", {}).get("input") == {"text": "😀", "limit": 1} for m in mismatches))
 

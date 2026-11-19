@@ -34,6 +34,16 @@ the config format. This file is the workflow.
 5. **Never report "agrees" for what was not checked.** Say how many cases,
    exhaustive or random, which output fields were observed, and what was
    stubbed.
+6. **When you must guess, guess strict.** If a rule is ambiguous and you cannot
+   ask, pick the reading that makes the check stricter, so the ambiguity shows
+   up as counterexamples you report, instead of being absorbed by the model
+   where nobody sees it. Record the question and the reading you chose.
+7. **Allowed variation is the user's decision, not yours.** If implementations
+   may legitimately differ (options, platforms, documented dialects), do not
+   build that freedom into the model on your own: first check them all against
+   one model, report every difference, and only then, with the user's
+   agreement (or, when you cannot ask, as a clearly labeled second check),
+   model the variants.
 
 ## Workflow
 
@@ -42,11 +52,19 @@ the config format. This file is the workflow.
 Pick one unit with a clear boundary: a function, a class, a module's public
 API, or a state machine. Find its entry point, its inputs, its outputs, and
 every dependency that is not a plain input (clock, network, filesystem,
-randomness, plugins, other services). Read the code, its tests and its docs.
+randomness, plugins, other services).
 
-Write down, before modeling, the rules you believe the unit follows. If a rule
-is ambiguous, ask the user rather than guessing; their answer is part of the
-specification.
+Read the docs, the tests and any standard the code claims to follow **before**
+the code, and write down the rules you believe the unit follows, numbered
+(R1, R2, ...) so the model and the report can cite them. Then read the code to
+find inputs and edge cases you missed, and add rules for them only when the
+docs or tests support them. If a rule is ambiguous, ask the user; their answer
+is part of the specification (when you cannot ask, follow ground rule 6).
+
+For a small function the model may end up shaped like the code anyway. That is
+acceptable when the rules came from the docs; the defense is then the typed
+intermediate forms and the theorems, which state the rules independently of
+how they are computed.
 
 ### 2. Describe the input domain (`domain.json`)
 
@@ -54,10 +72,22 @@ specification.
   stubbed dependencies (e.g. `"approval": {"optional": {"enum": ["granted", "rejected"]}}`).
 - Start **small and finite** (short lists, few enum values, small int ranges)
   so `smh check` is exhaustive: most bugs show up on small inputs.
-- Then widen: drop `maxLen`, use `{"int": [0, null]}` or `{"string": {}}`.
-  The domain becomes infinite, `check` generates random cases from a seed,
-  mixes in boundary values (integer limits, emoji, combining accents, NUL,
-  quotes) and shrinks counterexamples.
+- Then widen: drop `maxLen`, use `{"int": [0, null]}`, or a string without
+  `maxLen`. The domain becomes infinite, `check` generates random cases from a
+  seed and shrinks counterexamples.
+- **Strings: choose the alphabet from the input's structure.** The plain
+  `{"string": {}}` draws letters and digits plus boundary characters (emoji,
+  combining accent, NUL, quotes, whitespace), and nothing else: no `/`, `.`,
+  `,` or other separators. For structured text (paths, CSV, URLs, commands),
+  give an `alphabet` with the separators, a couple of distinct names (so you
+  can tell which one an operation acted on), and the boundary characters you
+  want, since an alphabet replaces the built-in boundary characters. Repeating
+  a character in the alphabet makes it more frequent in random cases; it does
+  not change exhaustive enumeration.
+- **Check that random cases reach the interesting structure.** Look at
+  `smh enumerate domain.json --sample 1000` and count how often the patterns
+  your rules are about actually occur (e.g. a `..` that cancels a name). If it
+  is a few percent, bias the alphabet or rely on the exhaustive run for them.
 - List in `observe` the output fields the model must match exactly.
 - `smh count domain.json` tells you the size. Keep exhaustive runs under
   roughly 100k cases; use `--sample N` beyond that.
@@ -74,7 +104,21 @@ Each case is a whole sequence replayed from a **fresh state**, and the output
 has one entry per step (`{"steps": [{}, {"runs": true}]}`), so a mismatch
 names the first step that went wrong (`differs at steps[3].runs`).
 
-### 3. Write the probe for each implementation
+### 3. Several implementations of the same behavior
+
+When two or more implementations are meant to do the same thing (ports to
+other languages, a library and its reimplementation, two versions), check
+them all against **one** model first. Every difference you find is a result
+for the user, even when each implementation documents its own behavior: show
+how many cases differ and the smallest examples. Only then, if the user agrees
+the differences are intended, model the variants (ground rule 7).
+
+One config has one `semantics` command for all its implementations. For
+variants, give the model a command-line argument and write one config per
+variant: `"semantics": "lean/.lake/build/bin/my-model python"`, with
+`def main (args : List String) : IO Unit` in Lean.
+
+### 4. Write the probe for each implementation
 
 One command per implementation that reads `{"id", "input"}` lines and writes
 `{"id", "output"}` lines. It:
@@ -87,7 +131,7 @@ One command per implementation that reads `{"id", "input"}` lines and writes
 
 See `reference.md` for a probe template.
 
-### 4. Write the semantic model
+### 5. Write the semantic model
 
 **Lean (preferred).** Computable definitions with `FromJson`/`ToJson`
 instances, served by the `Smh` library (`lean/` in the smh repository):
@@ -112,6 +156,10 @@ Rules for Lean models:
   as a judge: `def main : IO Unit := Smh.serveSpec Spec`. Use `Smh.serveJudge`
   to give reasons for rejections.
 - Theorems with `sorry` are allowed while drafting; list them in the report.
+- The `Smh` library depends only on Lean core: no Mathlib, so no `tauto`,
+  `aesop` or Mathlib lemmas. `simp`, `omega`, `decide`, `rcases` and the core
+  `List`/`String` lemmas are available. Its first build writes `.lake/` inside
+  the smh checkout's `lean/` folder; that is expected.
 
 **Reference model in another language** when Lean is not set up yet: a short
 program in the same protocol. Keep it as plain as possible; it is a stepping
@@ -121,10 +169,12 @@ implementation in a config whose `semantics` is the Lean executable).
 Mixed: answers that are unique go in `observe` and are compared with
 `semantics`; the rest is checked by `judge`. Config needs at least one.
 
-### 5. Trace the model to the source
+### 6. Trace the model to the source
 
-Write `trace.json`: for each model definition, the file and line span it was
-written from. Then pin it:
+Write `trace.json`: for each model definition (put its name in the
+`"semantics"` field), the file and line span it was written from. Paths are
+relative to `--root`, or absolute (for a file outside the checkout, such as a
+standard library module). Then pin it:
 
 ```bash
 smh trace pin trace.json --root <checkout>
@@ -133,11 +183,21 @@ smh trace pin trace.json --root <checkout>
 Later, `smh trace check` reports spans whose text changed, so the model can be
 re-read against them.
 
-### 6. Check
+Code with no source file (a runtime's built-ins, a compiled dependency) cannot
+be traced this way. Pin what you can, such as a snapshot of its source or its
+version string, and say in the report that changes to the real code will not
+be detected. When the model was written from a document rather than code, say
+which document and version.
+
+### 7. Check
 
 ```bash
 smh check smh.json --report report.json
 ```
+
+The report file records what was run (mode, number of cases, domain size,
+seed, observed fields, commands) next to every mismatch and rejection; keep it
+as the evidence for the coverage you report.
 
 Exit `0`: everything agrees. `1`: mismatches or rejections, all in
 `report.json`. `2`: the check could not be completed (a subject did not
@@ -146,7 +206,7 @@ case): fix that first, it is never a pass. A crash message names the input
 that causes it, which is often itself a bug worth reporting; "the cases affect
 each other" means a probe keeps state between cases.
 
-### 7. Triage every counterexample
+### 8. Triage every counterexample
 
 For each mismatch or rejection (start with the shrunk, smallest ones) decide
 which of three things is wrong, and write down the evidence:
@@ -163,7 +223,17 @@ unordered collections, time and randomness.
 
 Re-run until every remaining counterexample is classified.
 
-### 8. Report
+### 9. Make sure the check can fail
+
+A first run with no counterexamples proves little until you know the check
+would have caught a wrong answer. Before reporting agreement, run at least one
+deliberately wrong variant and confirm `smh check` fails on it: a model with
+one rule changed (e.g. behind a command-line flag), or another implementation
+that is known to differ. If it still passes, the domain or `observe` is too
+weak: widen it before trusting the result. Report the variant and how many
+cases it failed on.
+
+### 10. Report
 
 Tell the user:
 
@@ -172,4 +242,11 @@ Tell the user:
 - coverage: exhaustive over N cases or N random cases with seed S, the
   observed fields, the bounds, what was stubbed and how;
 - each counterexample with its classification and evidence;
+- differences between implementations, with counts and the smallest examples,
+  even when each one documents its own behavior;
+- the check that was shown to fail on a wrong variant;
+- the questions you would have asked and the readings you chose;
 - what is not covered.
+
+Lead with what the user most needs to know. "All agree" is not the headline
+if the implementations disagree with each other on a quarter of the inputs.

@@ -121,7 +121,20 @@ def cmd_check(args: argparse.Namespace) -> int:
         passed.append("the judge accepts every answer")
 
     failed = False
-    report: Dict[str, Any] = {}
+    # The report says what was checked, so it stands on its own as evidence of coverage.
+    report: Dict[str, Any] = {"run": {
+        "smh": __version__,
+        "config": os.path.abspath(args.config),
+        "mode": "exhaustive" if args.sample is None else ("random" if not domain.finite else "sample"),
+        "cases": len(cases),
+        "domainSize": domain.size(),
+        "seed": None if args.sample is None else args.seed,
+        "observe": domain.observe,
+        "semantics": semantics_cmd,
+        "judge": judge_cmd,
+        "timeout": timeout,
+        "shrink": shrink,
+    }, "results": {}}
     for name in names:
         impl_cmd = config["implementations"][name]
         mismatches, rejected = checker.run(impl_cmd, cases, semantics)
@@ -130,7 +143,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 if failures:
                     # Shrink a few more than are shown: several often shrink to the same input.
                     checker.shrink(impl_cmd, sorted(failures, key=size_of)[:args.show * 3], kind)
-        report[name] = {"mismatches": mismatches, "rejections": rejected}
+        report["results"][name] = {"command": impl_cmd, "mismatches": mismatches, "rejections": rejected}
 
         if mismatches:
             _print_failures(f"MISMATCH  {name}: {len(mismatches)} of {len(cases)} cases differ from the semantic model",

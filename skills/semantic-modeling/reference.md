@@ -28,7 +28,7 @@ subDir = "lean"
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
 | `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink]` | Check implementations. |
-| `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. |
+| `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
 Infinite domains default to 1000 random cases (seed 0). Counterexamples found
 among random cases are shrunk unless `--no-shrink`.
@@ -49,7 +49,8 @@ among random cases are shrunk unless `--no-shrink`.
 ```
 
 At least one of `semantics` and `judge`. `timeout` (seconds per subject run,
-default 600) is optional. Commands run in the config's directory
+default 600) is optional. A command may carry arguments
+(`"semantics": "lean/.lake/build/bin/my-model python"`). Commands run in the config's directory
 and are split like a shell command line (no pipes or redirection).
 
 ## Domain types
@@ -62,6 +63,13 @@ and are split like a shell command line (no pipes or redirection).
 | `{"optional": T}` | `null` or a T |
 | `{"list": {"of": T, "minLen": a, "maxLen": b}}` | lists of T; no `maxLen` means unbounded |
 | `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b}}` | strings; finite only with both `alphabet` and `maxLen` |
+
+Strings without `alphabet` are random only: letters, digits, and 15% boundary
+characters (space, newline, tab, NUL, `"`, `\`, `é`, `e`+combining accent,
+zero-width space, `中`, `😀`). They never contain separators such as `/` or
+`.`. With an `alphabet`, characters come only from it (no built-in boundary
+characters), and a character repeated in the alphabet is drawn more often in
+random cases; enumeration lists each string once.
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
 | `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}` |
 
@@ -86,6 +94,23 @@ left unanswered.
   of `"output"` when the implementation failed), out
   `{"id": 7, "verdict": "accept"}` or
   `{"id": 7, "verdict": "reject", "reason": "..."}`.
+
+## Report file
+
+`--report FILE` writes:
+
+```json
+{"run": {"smh": "0.1.0", "config": "/abs/smh.json", "mode": "exhaustive",
+         "cases": 87381, "domainSize": 87381, "seed": null, "observe": ["result"],
+         "semantics": "...", "judge": null, "timeout": 600, "shrink": false},
+ "results": {"python": {"command": "python3 probe.py", "mismatches": [], "rejections": []}}}
+```
+
+`mode` is `exhaustive`, `sample` (part of a finite domain) or `random` (an
+infinite domain). Each mismatch has `input`, `semantics`, `implementation`,
+`at` (where they first differ) and, when shrunk, `shrunk` with the same fields.
+
+## Comparison
 
 Comparison is strict JSON equality on the observed fields: `true` differs from
 `1`, a missing field differs from `null`, `1` equals `1.0`. Two `error`
@@ -140,6 +165,16 @@ def Spec (i : Input) (o : Output) : Prop := ...
 instance (i : Input) (o : Output) : Decidable (Spec i o) := by unfold Spec; infer_instance
 
 def main : IO Unit := Smh.serveSpec Spec
+```
+
+Variants selected by a command-line argument (one config per variant):
+
+```lean
+def main (args : List String) : IO Unit :=
+  match args with
+  | ["python"] => Smh.serve (semantics .python)
+  | ["node"] => Smh.serve (semantics .node)
+  | _ => throw (IO.userError "usage: my-model python|node")
 ```
 
 `Smh.serveJudge (fun i o => if ... then none else some "reason")` gives
