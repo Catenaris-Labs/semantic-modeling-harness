@@ -15,6 +15,18 @@ RING = os.path.join(ROOT, "examples", "ringbuffer")
 LAKE = shutil.which("lake") or (os.path.expanduser("~/.elan/bin/lake")
                                 if os.path.exists(os.path.expanduser("~/.elan/bin/lake")) else None)
 
+# Tests that need node, a C compiler or Lean skip themselves when the tool is
+# missing, which is convenient locally but would let CI pass while testing
+# less. With SMH_CI=1 every tool is required, except those listed in
+# SMH_CI_SKIP (comma-separated, e.g. "lake" for a job without Lean).
+_TOOLS = {"node": shutil.which("node"), "cc": shutil.which("cc"), "patch": shutil.which("patch"), "lake": LAKE}
+if os.environ.get("SMH_CI") == "1":
+    _skip = set(filter(None, os.environ.get("SMH_CI_SKIP", "").split(",")))
+    _missing = [t for t, found in _TOOLS.items() if not found and t not in _skip]
+    if _missing:
+        raise RuntimeError(f"SMH_CI=1 requires {', '.join(_missing)}, which is not installed "
+                           "(or list it in SMH_CI_SKIP)")
+
 sys.path.insert(0, ROOT)
 import itertools  # noqa: E402
 
@@ -493,6 +505,7 @@ class MutantGenerationTest(unittest.TestCase):
         self.assertTrue(all(10 <= m.line <= 15 for m in mutants("impl_python.py", text, (10, 15))))
 
 
+@unittest.skipUnless(shutil.which("patch"), "patch is not installed")
 class MutateTest(unittest.TestCase):
     """smh mutate, run on a copy of the gate example so the repository is never touched."""
 

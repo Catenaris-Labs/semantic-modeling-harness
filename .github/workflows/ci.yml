@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: macos-latest, python: "3.12" }
+    env:
+      # Every tool the tests use must be present, so nothing is skipped
+      # silently; Lean has its own job.
+      SMH_CI: "1"
+      SMH_CI_SKIP: lake
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tools
+        run: |
+          python3 --version
+          node --version
+          cc --version | head -1
+          patch --version | head -1
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Install as a package and run an example
+        run: |
+          python3 -m pip install .
+          smh --version
+          smh check examples/gate/smh.json
+
+  lean:
+    name: Lean models
+    runs-on: ubuntu-latest
+    env:
+      SMH_CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache the Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain') }}
+      - name: Install Lean
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+            sh elan-init.sh -y --no-modify-path --default-toolchain "$(cat lean/lean-toolchain)"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build the Lean library and examples
+        run: |
+          (cd lean && lake build)
+          for d in examples/*/lean; do (cd "$d" && lake build); done
+      - name: Check that no proof is left as sorry
+        run: |
+          if grep -rn --include='*.lean' -w sorry lean examples; then
+            echo "a proof is left as sorry"; exit 1
+          fi
+      - name: Lean tests
+        run: python3 -m unittest tests.test_smoke.LeanTest -v

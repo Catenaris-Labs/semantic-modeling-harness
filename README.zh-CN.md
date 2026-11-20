@@ -332,3 +332,10 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 ```bash
 python3 -m unittest discover -s tests
 ```
+
+需要 `node`、C 编译器、`patch` 或 Lean 的测试，在对应工具缺失时会自动跳过。设置 `SMH_CI=1` 后，缺少工具会直接报错，而不是跳过（`SMH_CI_SKIP=lake` 可以豁免 Lean）。
+
+CI（`.github/workflows/ci.yml`）在每次推送到 `main` 和每个 pull request 时运行：
+
+- 在 Linux 上用 Python 3.9、3.12、3.14，在 macOS 上用 3.12 跑测试，要求必须有 Node 和 C 编译器；然后按包安装一次，并跑一个示例检查；
+- 一个 Lean 任务：按 `lean/lean-toolchain` 安装工具链，构建库和所有示例的模型，只要有证明留着 `sorry` 就失败，最后跑 Lean 相关测试。
