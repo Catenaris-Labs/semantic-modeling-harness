@@ -12,11 +12,34 @@ behavior at all (an equivalent mutant).
 
 Mutations are textual, so they work on most C-like and Python-like languages
 without parsing them. Comments and string literals are left alone.
+
+Each mutant ends up as one of:
+
+  killed      the check reports mismatches or rejections;
+  crashed     a subject crashed on it (counts as detected);
+  timeout     a subject hung on it (counts as detected);
+  survived    the check passes: a blind spot, or an equivalent mutant;
+  invalid     it does not compile or parse: not a test of the check at all;
+  equivalent  it compiles to the same code as the original, so it cannot
+              change behavior.
+
+The score counts killed, crashed and timeout among the mutants that are
+neither invalid nor equivalent. For each survivor, a second run with a crash
+inserted at its line tells whether any case reaches that line: if none does,
+the domain is the gap; if some do, the output (observe, judge) is.
+
+Besides generated mutants, `--patch` applies hand-written bugs (unified
+diffs), such as the realistic mistakes an agent can write for this code.
 """
 from __future__ import annotations
 
+import difflib
+import marshal
 import os
 import re
+import shlex
+import shutil
+import subprocess
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 
@@ -42,7 +65,17 @@ def code_mask(text: str, ext: str) -> List[bool]:
     mask = [True] * len(text)
     i, n = 0, len(text)
     while i < n:
-        if any(text.startswith(c, i) for c in line_comments):
+        at_line_start = text[text.rfind("\n", 0, i) + 1:i].strip() == ""
+        if block and at_line_start and text[i] == "#":
+            # A C preprocessor line (#include <x.h>, #define ...), with its continuations.
+            j = i
+            while True:
+                j = text.find("\n", j)
+                if j < 0 or text[j - 1] != "\\":
+                    break
+                j += 1
+            j = n if j < 0 else j
+        elif any(text.startswith(c, i) for c in line_comments):
             j = text.find("\n", i)
             j = n if j < 0 else j
         elif block and text.startswith("/*", i):
@@ -219,41 +252,257 @@ class SourceGuard:
         os.remove(self.backup)
 
 
-def run_mutants(sources: List[Tuple[str, Optional[Tuple[int, int]]]],
-                outcome: Callable[[], Tuple[str, str]],
-                limit: Optional[int] = None,
-                progress: Optional[Callable[[int, int], None]] = None) -> List[Dict[str, object]]:
-    """Apply each mutant in turn and record what the check made of it.
+class Candidate(NamedTuple):
+    """One change to try: a generated mutant or a patch."""
+    label: str                 # "< to <=" or the patch file and its description
+    path: str                  # the file the change starts in
+    line: int                  # its first changed line, in the original
+    column: int
+    before: str                # that line, before and after
+    after: str
+    texts: Dict[str, str]      # every changed file: path -> new text
 
-    `outcome()` runs the check on the files as they are now and returns
-    (status, detail): status is "killed" or "survived".
+
+def from_mutant(mu: Mutant) -> Candidate:
+    return Candidate(mu.operator, mu.path, mu.line, mu.column, mu.before, mu.after,
+                     {os.path.abspath(mu.path): mu.text})
+
+
+# --- patches -----------------------------------------------------------------
+
+def _patch_targets(patch_text: str, cwd: str) -> Tuple[int, List[str]]:
+    """The -p strip level and the files a unified diff changes."""
+    paths = [line[4:].split("\t")[0].strip() for line in patch_text.splitlines() if line.startswith("+++ ")]
+    if not paths:
+        raise ValueError("not a unified diff (no '+++ ' line)")
+    if any(os.path.isabs(p) or ".." in p.split("/") for p in paths):
+        raise ValueError("file paths in the diff must be relative to where smh runs, without '..'")
+    for strip in (1, 0):
+        files = ["/".join(p.split("/")[strip:]) if strip else p for p in paths]
+        if all(os.path.isfile(os.path.join(cwd, f)) for f in files):
+            return strip, files
+    raise ValueError(f"cannot find the files it changes: {', '.join(paths)} "
+                     "(paths are relative to where smh runs)")
+
+
+def _description(patch_text: str) -> str:
+    """The first line of text before the diff, if the patch has one."""
+    for line in patch_text.splitlines():
+        if line.startswith(("--- ", "diff ", "Index: ")):
+            break
+        text = line.lstrip("#/ ").strip()
+        if text:
+            return text
+    return ""
+
+
+def from_patch(patch_path: str, cwd: str) -> Candidate:
+    """Apply a patch to temporary copies of the files it changes, and capture the result."""
+    with open(patch_path, encoding="utf-8") as f:
+        patch_text = f.read()
+    try:
+        strip, files = _patch_targets(patch_text, cwd)
+    except ValueError as e:
+        raise ValueError(f"{patch_path}: {e}") from None
+    if shutil.which("patch") is None:
+        raise ValueError("applying patches needs the `patch` command")
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for rel in files:
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)) or tmp, exist_ok=True)
+            shutil.copyfile(os.path.join(cwd, rel), os.path.join(tmp, rel))
+        proc = subprocess.run(["patch", f"-p{strip}", "--batch", "--forward", "-s", "-i",
+                               os.path.abspath(patch_path)], cwd=tmp, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise ValueError(f"{patch_path} does not apply: {(proc.stdout + proc.stderr).strip()}")
+        texts = {}
+        for rel in files:
+            with open(os.path.join(tmp, rel), encoding="utf-8", newline="") as f:
+                texts[os.path.abspath(os.path.join(cwd, rel))] = f.read()
+    first = sorted(texts)[0]
+    with open(first, encoding="utf-8", newline="") as f:
+        original = f.read()
+    line, before, after = _first_change(original, texts[first])
+    desc = _description(patch_text)
+    label = os.path.basename(patch_path) + (f": {desc}" if desc else "")
+    return Candidate(label, os.path.relpath(first, cwd), line, 1, before, after, texts)
+
+
+def _first_change(old: str, new: str) -> Tuple[int, str, str]:
+    a, b = old.split("\n"), new.split("\n")
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+        if tag != "equal":
+            return i1 + 1, a[i1] if i1 < len(a) else "", b[j1] if j1 < len(b) else ""
+    return 1, "", ""
+
+
+# --- validity and equivalence ------------------------------------------------
+
+_JS = {".js", ".mjs", ".cjs"}
+_C = {".c"}
+_CXX = {".cc", ".cpp", ".cxx"}
+
+
+def syntax_error(path: str, text: str) -> Optional[str]:
+    """Why `text` (already written to `path`) does not parse, or None.
+
+    Python is compiled in process; JavaScript is checked with `node --check`
+    and C/C++ with `cc -fsyntax-only` when those are installed. Other
+    languages are not checked here; use --build for them.
     """
-    plan: List[Tuple[SourceGuard, Mutant]] = []
-    guards = []
-    for path, lines in sources:
-        guard = SourceGuard(path)
-        guards.append(guard)
-        plan.extend((guard, mu) for mu in mutants(path, guard.original, lines))
-    if limit is not None:
-        plan = plan[:limit]
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".py":
+        try:
+            compile(text, path, "exec")
+        except (SyntaxError, ValueError) as e:
+            return f"SyntaxError: {e}"
+        return None
+    if ext in _JS and shutil.which("node"):
+        cmd = ["node", "--check", path]
+    elif ext in _C | _CXX and shutil.which("cc"):
+        cmd = ["cc", "-fsyntax-only", "-w", path] if ext in _C else ["c++", "-fsyntax-only", "-w", path]
+    else:
+        return None
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        return lines[0] if lines else f"{cmd[0]} failed"
+    return None
 
+
+def compiled_form(path: str, text: str) -> Optional[bytes]:
+    """What the code compiles to, for spotting mutants that cannot change behavior.
+
+    Python: the marshalled code object. C/C++: optimized assembly, when a
+    compiler is installed (the file must already hold `text`). Otherwise None.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".py":
+        try:
+            return marshal.dumps(compile(text, os.path.basename(path), "exec"))
+        except (SyntaxError, ValueError):
+            return None
+    if ext in _C | _CXX and shutil.which("cc"):
+        compiler = "cc" if ext in _C else "c++"
+        proc = subprocess.run([compiler, "-S", "-O2", "-w", "-o", "-", path], capture_output=True)
+        return proc.stdout if proc.returncode == 0 else None
+    return None
+
+
+# --- reachability --------------------------------------------------------------
+
+# A statement that stops the program at once, per language. In Python it is a
+# BaseException, so a probe's `except Exception` does not swallow it.
+_CRASH = {".py": "raise SystemExit(97)", ".js": "process.exit(97);", ".mjs": "process.exit(97);",
+          ".cjs": "process.exit(97);", ".ts": "process.exit(97);", ".c": "__builtin_trap();",
+          ".cc": "__builtin_trap();", ".cpp": "__builtin_trap();", ".cxx": "__builtin_trap();",
+          ".java": "System.exit(97);", ".go": 'panic("smh: reached")', ".rs": "std::process::exit(97);"}
+_CONTINUES = ("elif", "else", "except", "finally", "case", "default", "}", "catch")
+
+
+def reach_probe(path: str, original: str, line: int) -> Optional[str]:
+    """`original` with a crash just before line `line` runs (or just inside it,
+    for a line that continues a block such as `else:`). None when unsupported."""
+    stmt = _CRASH.get(os.path.splitext(path)[1].lower())
+    lines = original.split("\n")
+    if stmt is None or not 1 <= line <= len(lines):
+        return None
+    target = lines[line - 1]
+    stripped = target.lstrip()
+    indent = target[:len(target) - len(stripped)]
+    if stripped.startswith(_CONTINUES):
+        # Put it first in the block this line opens.
+        nxt = next((l for l in lines[line:] if l.strip()), "")
+        inner = nxt[:len(nxt) - len(nxt.lstrip())]
+        if len(inner) <= len(indent):
+            return None
+        return "\n".join(lines[:line] + [inner + stmt] + lines[line:])
+    return "\n".join(lines[:line - 1] + [indent + stmt] + lines[line - 1:])
+
+
+# --- running -------------------------------------------------------------------
+
+class Outcome(NamedTuple):
+    status: str                # killed, crashed, timeout or survived
+    detail: str
+    example: Optional[object]  # an input that shows it, when known
+
+
+def run(candidates: List[Candidate], check: Callable[[bool], Outcome],
+        build: Optional[Callable[[], Optional[str]]] = None,
+        progress: Optional[Callable[[int, int], None]] = None) -> List[Dict[str, object]]:
+    """Try each candidate on the files in place, always restoring them.
+
+    `check(locate)` runs the check on the files as they are now; `build()`
+    returns why the current files do not build, or None.
+    """
+    paths = sorted({p for c in candidates for p in c.texts})
+    guards = [SourceGuard(p) for p in paths]
+    by_path = {g.path: g for g in guards}
     results: List[Dict[str, object]] = []
     entered: List[SourceGuard] = []
     try:
         for g in guards:
             g.__enter__()
             entered.append(g)
-        for k, (guard, mu) in enumerate(plan):
+        original_forms = {p: compiled_form(p, by_path[p].original) for p in paths}
+        for k, cand in enumerate(candidates):
             if progress:
-                progress(k, len(plan))
-            guard.write(mu.text)
-            try:
-                status, detail = outcome()
-            finally:
-                guard.write(guard.original)
-            results.append({"path": mu.path, "line": mu.line, "column": mu.column, "operator": mu.operator,
-                            "before": mu.before, "after": mu.after, "status": status, "detail": detail})
+                progress(k, len(candidates))
+            results.append(_try(cand, by_path, original_forms, check, build))
     finally:
         for g in entered:
             g.__exit__()
     return results
+
+
+def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict[str, Optional[bytes]],
+         check: Callable[[bool], Outcome], build: Optional[Callable[[], Optional[str]]]) -> Dict[str, object]:
+    record: Dict[str, object] = {"label": cand.label, "path": cand.path, "line": cand.line, "column": cand.column,
+                                 "before": cand.before, "after": cand.after}
+    try:
+        for p, text in cand.texts.items():
+            guards[p].write(text)
+        invalid = next((f"{os.path.basename(p)}: {e}" for p, t in cand.texts.items()
+                        for e in [syntax_error(p, t)] if e), None)
+        if invalid is None and build is not None:
+            invalid = build()
+        if invalid is not None:
+            return {**record, "status": "invalid", "detail": invalid}
+        forms = {p: compiled_form(p, t) for p, t in cand.texts.items()}
+        if all(forms[p] is not None and forms[p] == original_forms[p] for p in cand.texts):
+            return {**record, "status": "equivalent", "detail": "compiles to the same code as the original"}
+        outcome = check(False)
+    finally:
+        for p in cand.texts:
+            guards[p].write(guards[p].original)
+    record.update(status=outcome.status, detail=outcome.detail)
+    if outcome.example is not None:
+        record["example"] = outcome.example
+    if outcome.status == "survived":
+        record["reach"] = _reach(cand, guards, check)
+    return record
+
+
+def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
+           check: Callable[[bool], Outcome]) -> Dict[str, object]:
+    """Does any case run the survivor's line? Crash there and see whether the check notices."""
+    guard = guards.get(os.path.abspath(cand.path))
+    if guard is None:
+        return {"reached": None, "detail": "unknown"}
+    probe = reach_probe(cand.path, guard.original, cand.line)
+    if probe is None:
+        return {"reached": None, "detail": "unknown: no crash statement for this language or line"}
+    try:
+        guard.write(probe)
+        if syntax_error(guard.path, probe):
+            return {"reached": None, "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
+        outcome = check(True)
+    finally:
+        guard.write(guard.original)
+    if outcome.status == "survived":
+        return {"reached": False, "detail": "no case runs this line"}
+    reach: Dict[str, object] = {"reached": True, "detail": "some case runs this line"}
+    if outcome.example is not None:
+        reach["example"] = outcome.example
+    return reach

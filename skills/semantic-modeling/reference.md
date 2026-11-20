@@ -27,8 +27,8 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--semantics CMD] [--judge CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
-| `smh mutate <config> [--impl NAME] --source FILE[:START-END]... [--max N] [--min-score PCT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing: change the implementation's source one small edit at a time (comparison and logic operators, booleans, constants, negations, deleted calls and assignments; comments and strings untouched), run the check on each, report killed and surviving mutants. The check must pass first. Files are edited in place and restored; a leftover `FILE.smh-mutate-backup` means an interrupted run. Each mutant may take 10x the unmutated run (at least 5 s). |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--semantics CMD] [--judge CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
 Infinite domains default to 1000 random cases (seed 0), all distinct.
@@ -96,6 +96,53 @@ left unanswered.
   of `"output"` when the implementation failed), out
   `{"id": 7, "verdict": "accept"}` or
   `{"id": 7, "verdict": "reject", "reason": "..."}`.
+
+## Mutation testing
+
+`smh mutate` changes the implementation one mutant at a time and runs the
+check on each. The check must pass on the unchanged code first.
+
+- `--source FILE[:START-END]`: generated mutants (comparison and logic
+  operators, `true`/`false`, constants + 1, dropped negations, deleted calls
+  and assignments; comments, strings and C preprocessor lines untouched).
+- `--patch DIFF`: a hand-written bug as a unified diff. Paths in it are
+  relative to where smh runs, `a/`/`b/` prefixes optional; text before the
+  diff is the description. Applied with the `patch` command.
+- Outcomes: `killed`, `crashed`, `timeout` (all detected), `survived`,
+  `invalid` (does not parse/build: Python compiled in process, JavaScript
+  `node --check`, C/C++ `cc -fsyntax-only`, or `--build CMD` exiting non-zero)
+  and `equivalent` (same Python bytecode or same C assembly at `-O2`). The
+  score is detected / (killed + crashed + timeout + survived).
+- Each survivor gets a reach diagnosis: smh inserts a crash at its line
+  (`raise SystemExit(97)`, `process.exit(97);`, `__builtin_trap();`, ...) and
+  reruns the check. `reached: false` means no case runs the line. `reached:
+  null` means no crash could be inserted there (a declaration, an unsupported
+  language).
+- Files are edited in place and restored; a leftover `FILE.smh-mutate-backup`
+  means an interrupted run. Each mutant may take 10x the unmutated run (at
+  least 5 s).
+
+### With a language's own mutation tool
+
+These tools make syntax-aware mutants and run a test command per mutant; let
+that command be the smh check. Any non-zero exit (1 mismatches, 2 crash or
+error) counts as killed. The recipes below were not tried here; check your
+tool's documentation for the exact option names.
+
+- **A test in your suite** (works with any tool that runs your tests, e.g.
+  mutmut, PIT, cargo-mutants):
+
+  ```python
+  # test_semantics.py
+  import subprocess
+  def test_agrees_with_semantic_model():
+      assert subprocess.run(["python3", "-m", "smh", "check", "smh.json",
+                             "--only", "python", "--fail-fast"]).returncode == 0
+  ```
+
+- **Stryker** (JavaScript/TypeScript): the command test runner,
+  `{"testRunner": "command", "commandRunner": {"command": "python3 -m smh check smh.json --only javascript --fail-fast"}, "mutate": ["src/**/*.js"]}`.
+- **cosmic-ray** (Python): `test-command = "python3 -m smh check smh.json --only python --fail-fast"`.
 
 ## Report file
 
@@ -207,7 +254,7 @@ Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 
 | Example | Shows |
 |---|---|
-| `examples/gate` | one model, implementations in Python, JavaScript and C; a Lean model with proofs (`lean/`, `smh.lean.json`) |
+| `examples/gate` | one model, implementations in Python, JavaScript and C; a Lean model with proofs (`lean/`, `smh.lean.json`); realistic bug patches for `smh mutate --patch` (`bugs/`) |
 | `examples/dispatch` | judge mode: several correct answers; a Lean `Spec` judge (`smh.lean.json`) |
 | `examples/approvals` | stateful sequences of unbounded length, shrinking |
 | `examples/preview` | unbounded strings and integers; a UTF-16 bug found and shrunk |

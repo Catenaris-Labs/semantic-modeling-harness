@@ -215,26 +215,47 @@ ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 
 ## 检查有多强？
 
-检查通过，可能是代码真的对，也可能是检查根本发现不了错误：输入空间没覆盖到关键输入，`observe` 漏了会变的字段，或者判定器接受得太宽。`smh mutate` 用来衡量这一点。它对实现的源码逐个做小改动（`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用或赋值），每改一处就跑一遍检查。检查失败了，这个改动就算被“杀死”；检查照样通过，它就“存活”下来，说明检查看不到这种改动。
+检查通过，可能是代码真的对，也可能是检查根本发现不了错误：输入空间没覆盖到关键输入，`observe` 漏了会变的字段，或者判定器接受得太宽。`smh mutate` 的做法是改动实现，看检查能不能发现。未改动的实现必须先通过检查。
+
+**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用或赋值。注释、字符串和 C 的预处理行不会被改。
+
+**手写的 bug。** `--patch FILE.diff` 把一个 unified diff 当作一个变异体来应用，diff 前面的文字就是它的说明。语法层面的变异很少像真实的错误，所以 skill 会让 agent 针对这段代码写出它可能犯的错误（溢出、Unicode、顺序、写死的上限、状态保留过久），再看检查能不能抓住。
 
 ```bash
-python3 -m smh mutate examples/gate/smh.json --impl c --source examples/gate/impl_c/gate.c:8-20
+python3 -m smh mutate examples/gate/smh.json --impl c \
+  --patch examples/gate/bugs/approved-skips-guards.diff \
+  --patch examples/gate/bugs/ask-ignores-agent.diff \
+  --patch examples/gate/bugs/only-two-guards.diff
 ```
 
 ```
-SURVIVED  examples/gate/impl_c/gate.c:16:26  < to <=
+SURVIVED  examples/gate/impl_c/gate.c:16:1  only-two-guards.diff: Only the first two guards are consulted (a hard-coded limit).
+          cases run this line (e.g. {"decision": "allow", ...}), but none shows the change: the domain may lack the input that would (other values, longer lists), ...
   - for (size_t i = 0; i < guard_count; i++) {
-  + for (size_t i = 0; i <= guard_count; i++) {
-mutants   c: the check kills 10 of 11 (91%) on all 126 cases
+  + for (size_t i = 0; i < guard_count && i < 2; i++) {
+mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
+          killed 2, crashed 0, timed out 0, survived 1 (not reached 0, reached 1); invalid 0, equivalent 0
 ```
 
-这个存活的改动是真问题：它多读了数组后面的一个元素，碰巧是 `false`，所以输出没变。比较输出看不到内存错误；探针用 sanitizer 编译才能发现。Python 和 JavaScript 版的关卡得分都是 100%。如果换一个 `hasAgent` 永远为真的输入空间，JavaScript 版里 `||` 改成 `&&` 的变异体就会存活，正好指向输入空间里从不变化的那个字段。
+关卡的输入空间最多只有两个守卫，所以“忽略第三个守卫”的 bug 不可能暴露。把 `maxLen` 改成 3，同一个 patch 就会被杀死。
 
-- 未修改的实现必须先通过检查。
+**每个变异体的结果。**
+
+| 结果 | 含义 | 是否计入得分 |
+|---|---|---|
+| killed | 检查报告了不一致或拒绝 | 算发现 |
+| crashed、timeout | 被测对象在它上面崩溃或卡住 | 算发现 |
+| survived | 检查照样通过 | 算漏掉 |
+| invalid | 无法解析或构建（Python 直接编译，JavaScript 用 `node --check`，C 用 `cc -fsyntax-only`；其他语言用 `--build CMD`） | 不计入 |
+| equivalent | 编译结果和原来完全相同（Python 字节码、C 的 `-O2` 汇编），不可能改变行为 | 不计入 |
+
+**为什么存活。** 对每个存活的变异体，`smh mutate` 会在它所在的行插入一句崩溃语句，再跑一次检查。检查仍然通过，说明没有任何用例执行到这一行，问题在输入空间。检查失败，说明有用例执行到了这一行，但没有一个用例让变化显现出来：可能输入空间仍缺少合适的取值，`observe` 漏了字段，判定器太宽，或者它是编译器看不出来的等价变异体。C 版关卡里 `i <= guard_count` 存活，诊断是“执行到了”：它多读了数组后面的一个元素，碰巧是 `false`，而比较输出看不到内存错误。
+
 - 源码就地修改，结束后一定还原。修改期间每个文件旁边有一份备份；如果运行被强行中断，下次运行会拒绝开始，直到备份被处理。
-- 只对实现真正会执行的代码做变异（`--source FILE:START-END` 可以限定行范围）。一个都没杀死时，工具会提醒你检查这些行到底有没有被执行。
-- 有些存活的变异体并不改变可观察的行为（等价变异体）。扩大检查之前，先逐个看一下。
-- `--min-score PERCENT` 让得分低于阈值时退出码为 1；`--report` 记录每个变异体及其结果。
+- 只对实现会执行的代码做变异；`--source FILE:START-END` 可以限定行范围。
+- `--min-score PERCENT` 让得分低于阈值时退出码为 1；`--report` 记录每个变异体、它的结果、杀死它的输入以及可达性诊断。
+
+**成熟的变异测试工具。** 想要基于语法树的、更丰富的变异，可以用各语言自己的变异测试工具，把 `smh check` 作为它的测试：mutmut 或 cosmic-ray（Python）、Stryker（JavaScript/TypeScript）、PIT（Java）、cargo-mutants（Rust）。把测试命令设为 `smh check smh.json --only NAME --fail-fast`，或者在测试套件里写一个调用它的测试；`--fail-fast` 会在第一个失败的实现处停下，并跳过收缩。具体写法见 [skills/semantic-modeling/reference.md](skills/semantic-modeling/reference.md)。
 
 ## 追踪源码变化
 
@@ -257,7 +278,7 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - 有限输入空间的穷举和抽样；无限输入空间的随机生成，带边界值。
 - 语义模型与实现的对照检查（计算模式），以及判定器检查（判定模式）。
 - 随机用例中反例的收缩。
-- 变异测试（`smh mutate`）：衡量检查能抓住多少代码上的小改动。
+- 变异测试（`smh mutate`）：自动生成的变异体和手写的 bug patch；无效和等价的变异体不计入得分，每个存活的变异体都有可达性诊断。
 - 对操作序列的有状态检查，报告第一个出错的步骤。
 - 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。
 - 写语义模型的 agent skill（`skills/semantic-modeling/`）。

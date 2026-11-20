@@ -257,24 +257,46 @@ Break a model that currently **passes** for that implementation (for example
 the agreed variant), so the failure comes only from the broken rule. Breaking
 a model that already fails tells you little: the counts merely shift.
 
-Then measure the check with mutants of the implementation:
+Then measure the check with mutants of the implementation, in two parts.
+
+**Realistic bugs (do this first).** Write 3 to 10 bugs this code could
+plausibly contain, each as a unified diff with a one-line description before
+it, in a `bugs/` folder. Draw them from the code and from the pitfalls in step
+8: an off-by-one or a hard-coded limit, overflow, Unicode length, a missing
+null or empty case, ordering, a rule from your list applied in the wrong
+place, state kept or reset at the wrong time. Paths in the diff are relative
+to where you run smh (`diff -u --label a/PATH --label b/PATH PATH new` or
+`git diff` both work).
+
+```bash
+smh mutate smh.json --impl NAME --patch bugs/one.diff --patch bugs/two.diff --report bugs.json
+```
+
+**Generated mutants**, for breadth:
 
 ```bash
 smh mutate smh.json --impl NAME --source path/to/code.py:START-END --report mutants.json
 ```
 
 Point `--source` at the lines the implementation runs for this unit (not the
-probe, not the model). For each survivor, decide and write down:
+probe, not the model). Use `--build` when the language is not Python,
+JavaScript or C, so mutants that do not build are counted as invalid rather
+than as detected.
 
-- **a gap in the check**: the domain never reaches the input that would show
-  it, `observe` misses the field, or the judge is too lenient. Fix the check
-  and run `smh mutate` again;
-- **an equivalent mutant**: the change cannot alter observable behavior (say
-  why), or alters it only through something the harness cannot observe, such
-  as a memory error in C (say so: that is a limit of the check, not a pass).
+For each survivor, smh reports whether any case runs its line. Decide and
+write down:
 
-"No mutant was killed" means the lines are not run by that implementation.
-Report the score, and each survivor with its classification.
+- **not reached**: the domain is the gap. Widen it so some case runs the
+  line, and run again;
+- **reached, but no case shows the change**: find the input that would (a
+  longer list, another value, a boundary) and add it to the domain, or add the
+  missing field to `observe`, or tighten the judge;
+- **equivalent**: the change cannot alter observable behavior (say why), or
+  alters it only through something the harness cannot observe, such as a
+  memory error in C (say so: that is a limit of the check, not a pass).
+
+A surviving realistic bug matters more than a surviving generated mutant.
+Report both scores, and each survivor with its classification.
 
 ### 10. Report
 
@@ -287,8 +309,8 @@ Tell the user:
 - each counterexample with its classification and evidence;
 - differences between implementations, with counts and the smallest examples,
   even when each one documents its own behavior;
-- the check that was shown to fail on a wrong variant, and the mutation
-  score with every survivor classified;
+- the check that was shown to fail on a wrong variant, the realistic bugs
+  and generated mutants it kills, and every survivor classified;
 - the questions you would have asked and the readings you chose;
 - what is not covered.
 

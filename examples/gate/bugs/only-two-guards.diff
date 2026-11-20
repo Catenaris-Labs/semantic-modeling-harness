@@ -1,0 +1,12 @@
+# Only the first two guards are consulted (a hard-coded limit).
+--- a/examples/gate/impl_c/gate.c
++++ b/examples/gate/impl_c/gate.c
+@@ -13,7 +13,7 @@
+ 
+ bool gate_runs(int decision, int approval, bool has_agent, const bool *guards, size_t guard_count) {
+     if (resolve((enum decision)decision, (enum approval)approval, has_agent) != ALLOW) return false;
+-    for (size_t i = 0; i < guard_count; i++) {
++    for (size_t i = 0; i < guard_count && i < 2; i++) {
+         if (guards[i]) return false;
+     }
+     return true;

@@ -1,0 +1,12 @@
+# An ask with a granted approval runs even when there is no agent.
+--- a/examples/gate/impl_c/gate.c
++++ b/examples/gate/impl_c/gate.c
+@@ -7,7 +7,7 @@
+ 
+ static enum decision resolve(enum decision d, enum approval a, bool has_agent) {
+     if (d != ASK) return d;
+-    if (a == NONE || !has_agent) return DENY;
++    if (a == NONE) return DENY;
+     return a == GRANTED ? ALLOW : DENY;
+ }
+ 

@@ -21,8 +21,9 @@ from smh.diff import diff, first_difference  # noqa: E402
 from smh.domain import Domain, DomainError  # noqa: E402
 
 
-def smh(*args):
-    return subprocess.run([sys.executable, "-m", "smh", *args], cwd=ROOT, capture_output=True, text=True)
+def smh(*args, cwd=ROOT):
+    env = {**os.environ, "PYTHONPATH": ROOT}
+    return subprocess.run([sys.executable, "-m", "smh", *args], cwd=cwd, capture_output=True, text=True, env=env)
 
 
 class DomainTest(unittest.TestCase):
@@ -397,6 +398,11 @@ class StatefulTest(unittest.TestCase):
         self.assertEqual([s["op"] for s in smallest["input"]["steps"]], ["grant", "grant", "revoke", "call"])
         self.assertEqual(smallest["at"], "steps[3].runs")
 
+    def test_fail_fast_skips_shrinking(self):
+        result = smh("check", "examples/approvals/smh.buggy.json", "--fail-fast")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("shrunk from", result.stdout)
+
     def test_no_shrink(self):
         result = smh("check", "examples/approvals/smh.buggy.json", "--no-shrink")
         self.assertEqual(result.returncode, 1)
@@ -503,11 +509,12 @@ class MutateTest(unittest.TestCase):
         report = os.path.join(self.tmp, "mutants.json")
         result = self.mutate("--report", report, "--min-score", "100")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("the check kills 8 of 8 (100%) on all 126 cases", result.stdout)
+        self.assertIn("the check kills 8 of 8 valid mutants (100%) on all 126 cases", result.stdout)
         self.assertRestored()
         with open(report, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(data["score"], {"mutants": 8, "killed": 8, "survived": 0, "percent": 100.0})
+        self.assertEqual(data["score"], {"killed": 8, "crashed": 0, "timeout": 0, "survived": 0, "invalid": 0,
+                                         "equivalent": 0, "valid": 8, "detected": 8, "percent": 100.0})
         self.assertEqual(data["run"]["implementation"], "python")
         self.assertTrue(all(m["status"] == "killed" and m["detail"] for m in data["mutants"]))
 
@@ -523,6 +530,85 @@ class MutateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("SURVIVED", result.stdout)
         self.assertIn("+ if approval is None and not has_agent:", result.stdout)
+        # The line runs (hasAgent is read), but no case shows the change.
+        self.assertIn("cases run this line", result.stdout)
+        self.assertRestored()
+
+    def test_unreached_lines_are_diagnosed(self):
+        # Without "ask", the lines that handle approvals never run.
+        with open(os.path.join(self.gate, "domain.json"), encoding="utf-8") as f:
+            domain = json.load(f)
+        domain["fields"]["decision"] = {"enum": ["allow", "deny"]}
+        blind = os.path.join(self.tmp, "no-ask.json")
+        with open(blind, "w", encoding="utf-8") as f:
+            json.dump(domain, f)
+        report = os.path.join(self.tmp, "mutants.json")
+        result = self.mutate("--domain", blind, "--report", report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no case runs this line: widen the domain", result.stdout)
+        with open(report, encoding="utf-8") as f:
+            survivors = [m for m in json.load(f)["mutants"] if m["status"] == "survived"]
+        self.assertTrue(survivors)
+        self.assertTrue(all(m["reach"]["reached"] is False and m["line"] in (13, 15) for m in survivors))
+        self.assertRestored()
+
+    def write_patch(self, name, description, old, new):
+        """A unified diff of impl_python.py, relative to the copy's parent directory."""
+        import difflib
+        mutated = self.original.replace(old, new)
+        self.assertNotEqual(mutated, self.original)
+        diff = difflib.unified_diff(self.original.splitlines(True), mutated.splitlines(True),
+                                    "a/gate/impl_python.py", "b/gate/impl_python.py")
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"# {description}\n" + "".join(diff))
+        return name
+
+    def mutate_patches(self, *args):
+        return smh("mutate", "gate/smh.json", "--impl", "python", *args, cwd=self.tmp)
+
+    def test_hand_written_bugs(self):
+        caught = self.write_patch("ignores-agent.diff", "An ask runs without an agent.",
+                                  "if approval is None or not has_agent:", "if approval is None:")
+        missed = self.write_patch("two-guards.diff", "Only the first two guards are consulted.",
+                                  "for denies in self.guards:", "for denies in self.guards[:2]:")
+        report = os.path.join(self.tmp, "bugs.json")
+        result = self.mutate_patches("--patch", caught, "--patch", missed, "--report", report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SURVIVED  gate/impl_python.py:20:1  two-guards.diff: Only the first two guards are consulted.",
+                      result.stdout)
+        self.assertIn("the check kills 1 of 2 valid mutants", result.stdout)
+        with open(report, encoding="utf-8") as f:
+            statuses = {m["label"].split(":")[0]: m["status"] for m in json.load(f)["mutants"]}
+        self.assertEqual(statuses, {"ignores-agent.diff": "killed", "two-guards.diff": "survived"})
+        self.assertRestored()
+
+        # Lists of three guards show the bug.
+        with open(os.path.join(self.gate, "domain.json"), encoding="utf-8") as f:
+            domain = json.load(f)
+        domain["fields"]["guards"]["list"]["maxLen"] = 3
+        with open(os.path.join(self.tmp, "three.json"), "w", encoding="utf-8") as f:
+            json.dump(domain, f)
+        result = self.mutate_patches("--patch", missed, "--domain", "three.json")
+        self.assertIn("the check kills 1 of 1 valid mutants (100%)", result.stdout)
+        self.assertRestored()
+
+    def test_invalid_and_equivalent_patches_do_not_count(self):
+        broken = self.write_patch("broken.diff", "Does not parse.", "def execute(self,", "def execute(self,,")
+        same = self.write_patch("same.diff", "Same bytecode.", "return True\n", "return (True)\n")
+        result = self.mutate_patches("--patch", broken, "--patch", same)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the check kills 0 of 0 valid mutants", result.stdout)
+        self.assertIn("invalid 1, equivalent 1", result.stdout)
+        self.assertRestored()
+
+    def test_patch_paths_must_be_relative(self):
+        path = os.path.join(self.tmp, "abs.diff")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"--- {self.source}\n+++ {self.source}\n@@ -1 +1 @@\n-x\n+y\n")
+        result = self.mutate_patches("--patch", "abs.diff")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("must be relative", result.stderr)
         self.assertRestored()
 
     def test_check_must_pass_before_mutating(self):
@@ -548,7 +634,8 @@ class MutateTest(unittest.TestCase):
         result = smh("mutate", os.path.join(self.gate, "smh.json"), "--impl", "python",
                      "--source", os.path.join(self.gate, "semantics.py"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no mutant was killed: are these source lines actually run", result.stdout)
+        self.assertIn("no case runs this line", result.stdout)
+        self.assertNotIn("cases run this line", result.stdout)
 
 
 class DiffTest(unittest.TestCase):

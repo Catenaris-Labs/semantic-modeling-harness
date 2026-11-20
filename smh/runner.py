@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 DEFAULT_TIMEOUT = 600.0
 # A crash is narrowed down to one case by running halves of the cases again;
@@ -29,7 +29,17 @@ MAX_BISECT_RUNS = 40
 
 
 class SubjectError(RuntimeError):
-    pass
+    """The check could not be completed.
+
+    `kind` is "start" (the command did not start), "timeout", "crash" (it
+    exited non-zero) or "protocol" (it answered wrongly). For a crash
+    narrowed down to one case, `case` is that case.
+    """
+
+    def __init__(self, message: str, kind: str = "protocol", case: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.kind = kind
+        self.case = case
 
 
 class _Run(NamedTuple):
@@ -50,7 +60,7 @@ def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], tim
         proc = subprocess.run(shlex.split(command), input=payload, capture_output=True,
                               text=True, encoding="utf-8", cwd=cwd, timeout=timeout)
     except FileNotFoundError as e:
-        raise SubjectError(f"cannot start subject {command!r}: {e}") from e
+        raise SubjectError(f"cannot start subject {command!r}: {e}", "start") from e
     except subprocess.TimeoutExpired as e:
         return _Run(None, _text(e.stdout), _text(e.stderr))
     return _Run(proc.returncode, proc.stdout, proc.stderr)
@@ -78,7 +88,8 @@ def _tail(stderr: str, lines: int = 20) -> str:
     return "\n".join(kept)
 
 
-def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], timeout: float) -> str:
+def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str],
+                  timeout: float) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Narrow a crash down to one case, by running halves of the cases again."""
     def crashes(sub: List[Dict[str, Any]]) -> bool:
         return _run_once(command, sub, cwd, timeout).returncode != 0
@@ -97,10 +108,10 @@ def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str],
             suspects = second
             continue
         return ("neither half of these cases crashes it on its own, so the cases affect each other: "
-                "does the subject keep state from one case to the next?")
+                "does the subject keep state from one case to the next?"), None
     if len(suspects) == 1:
-        return f"it crashes on {_describe(suspects[0])}"
-    return f"it crashes on one of {len(suspects)} cases, the first being {_describe(suspects[0])}"
+        return f"it crashes on {_describe(suspects[0])}", suspects[0]
+    return f"it crashes on one of {len(suspects)} cases, the first being {_describe(suspects[0])}", None
 
 
 def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str] = None,
@@ -122,17 +133,20 @@ def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str
         msg = f"subject {command!r} did not finish within {timeout:g}s; it answered {len(answered)} of {len(case_list)} cases"
         if pending:
             msg += f"; the first unanswered is {_describe(pending[0])}"
-        raise SubjectError(msg)
+        raise SubjectError(msg, "timeout", pending[0] if pending else None)
 
     if run.returncode != 0:
         msg = f"subject {command!r} exited with {run.returncode}"
+        culprit = None
         if locate and len(case_list) > 1:
-            msg += "; " + _locate_crash(command, case_list, cwd, timeout)
+            where, culprit = _locate_crash(command, case_list, cwd, timeout)
+            msg += "; " + where
         elif len(case_list) == 1:
-            msg += f" on {_describe(case_list[0])}"
+            culprit = case_list[0]
+            msg += f" on {_describe(culprit)}"
         if run.stderr.strip():
             msg += ":\n" + _tail(run.stderr)
-        raise SubjectError(msg)
+        raise SubjectError(msg, "crash", culprit)
 
     expected = {c["id"] for c in case_list}
     answers: Dict[int, Dict[str, Any]] = {}

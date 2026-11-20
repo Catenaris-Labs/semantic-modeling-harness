@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional
 
 from . import __version__, mutate as mutate_mod, trace as trace_mod
 from .check import Checker, size_of
@@ -146,7 +148,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"unknown implementation(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
     # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
-    shrink = args.sample is not None and not args.no_shrink
+    shrink = args.sample is not None and not args.no_shrink and not args.fail_fast
     semantics = checker.run_semantics(cases)
     passed = []
     if semantics_cmd is not None:
@@ -174,6 +176,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                             rejected, ["implementation", "reason"], args.show)
         if mismatches or rejected:
             failed = True
+            if args.fail_fast:
+                break
         else:
             sep = ", on" if len(passed) > 1 else " on"
             print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}")
@@ -192,11 +196,21 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         args.impl = next(iter(impls))
     if args.impl not in impls:
         raise ValueError(f"unknown implementation {args.impl!r}")
+    if not args.source and not args.patch:
+        raise ValueError("give the code to mutate with --source, or hand-written bugs with --patch")
     impl_cmd = impls[args.impl]
-    sources = [mutate_mod.parse_source(spec) for spec in args.source]
-    for path, _ in sources:
+
+    candidates: List[mutate_mod.Candidate] = []
+    for spec in args.source or []:
+        path, lines = mutate_mod.parse_source(spec)
         if not os.path.isfile(path):
             raise ValueError(f"source file not found: {path}")
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        candidates.extend(mutate_mod.from_mutant(m) for m in mutate_mod.mutants(path, text, lines))
+    if args.max is not None:
+        candidates = candidates[:args.max]
+    candidates.extend(mutate_mod.from_patch(p, os.getcwd()) for p in args.patch or [])
 
     # The check must pass before mutants can say anything about it.
     started = time.monotonic()
@@ -213,46 +227,71 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     per_mutant = min(st.timeout, max(5.0, 10 * baseline))
     checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, st.base, per_mutant)
 
-    def outcome() -> Tuple[str, str]:
+    def check(locate: bool) -> mutate_mod.Outcome:
         try:
-            m, r = checker.run(impl_cmd, st.cases, semantics, locate=False)
+            m, r = checker.run(impl_cmd, st.cases, semantics, locate=locate)
         except SubjectError as e:
-            return "killed", "the check could not complete: " + str(e).splitlines()[0]
-        if m:
-            return "killed", f"{len(m)} mismatches, e.g. {_json(min(m, key=size_of)['input'])}"
-        if r:
-            return "killed", f"{len(r)} rejections, e.g. {_json(min(r, key=size_of)['input'])}"
-        return "survived", ""
+            status = "timeout" if e.kind == "timeout" else "crashed"
+            return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
+        if m or r:
+            first = min(m or r, key=size_of)
+            what = f"{len(m)} mismatches" if m else f"{len(r)} rejections"
+            return mutate_mod.Outcome("killed", what, first["input"])
+        return mutate_mod.Outcome("survived", "", None)
+
+    build = None
+    if args.build:
+        def build() -> Optional[str]:
+            proc = subprocess.run(shlex.split(args.build), cwd=st.base, capture_output=True, text=True)
+            if proc.returncode == 0:
+                return None
+            lines = (proc.stderr or proc.stdout).strip().splitlines()
+            return "build failed: " + (lines[0] if lines else f"exit {proc.returncode}")
 
     def progress(k: int, n: int) -> None:
         if sys.stderr.isatty():
             print(f"\r  mutant {k + 1}/{n}", end="", file=sys.stderr, flush=True)
 
-    results = mutate_mod.run_mutants(sources, outcome, args.max, progress)
+    results = mutate_mod.run(candidates, check, build, progress)
     if sys.stderr.isatty():
         print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
 
-    survived = [r for r in results if r["status"] == "survived"]
-    killed = len(results) - len(survived)
-    score = 100.0 * killed / len(results) if results else 100.0
-    for r in survived:
-        print(f'SURVIVED  {r["path"]}:{r["line"]}:{r["column"]}  {r["operator"]}')
+    counts = {s: sum(1 for r in results if r["status"] == s)
+              for s in ("killed", "crashed", "timeout", "survived", "invalid", "equivalent")}
+    valid = counts["killed"] + counts["crashed"] + counts["timeout"] + counts["survived"]
+    detected = valid - counts["survived"]
+    score = 100.0 * detected / valid if valid else 100.0
+    survivors = [r for r in results if r["status"] == "survived"]
+    unreached = sum(1 for r in survivors if r["reach"]["reached"] is False)
+    reached = sum(1 for r in survivors if r["reach"]["reached"] is True)
+
+    for r in survivors:
+        reach = r["reach"]
+        if reach["reached"] is False:
+            why = "no case runs this line: widen the domain"
+        elif reach["reached"]:
+            eg = f' (e.g. {_json(reach["example"])})' if "example" in reach else ""
+            why = (f"cases run this line{eg}, but none shows the change: the domain may lack the input that "
+                   "would (other values, longer lists), observe may miss the field, the judge may be too "
+                   "lenient, or it is equivalent")
+        else:
+            why = f'reach {reach["detail"]}'
+        print(f'SURVIVED  {r["path"]}:{r["line"]}:{r["column"]}  {r["label"]}')
+        print(f"          {why}")
         print(f'  - {str(r["before"]).strip()}')
         print(f'  + {str(r["after"]).strip()}')
     if not results:
         print("no mutants: nothing in the given source lines matches a mutation operator")
-    print(f"mutants   {args.impl}: the check kills {killed} of {len(results)} ({score:.0f}%) on {st.scope}")
-    if results and not killed:
-        print("          no mutant was killed: are these source lines actually run by this implementation?")
-    elif survived:
-        print("          each survivor is a change the check cannot see: widen the domain, observe more,"
-              " or tighten the judge, unless the change does not alter behavior")
+    print(f"mutants   {args.impl}: the check kills {detected} of {valid} valid mutants ({score:.0f}%) on {st.scope}")
+    print(f'          killed {counts["killed"]}, crashed {counts["crashed"]}, timed out {counts["timeout"]}, '
+          f'survived {counts["survived"]} (not reached {unreached}, reached {reached}); '
+          f'invalid {counts["invalid"]}, equivalent {counts["equivalent"]}')
 
     if args.report:
         report = {"run": {**_run_info(args, st), "implementation": args.impl, "command": impl_cmd,
-                          "sources": args.source, "mutantTimeout": per_mutant},
-                  "score": {"mutants": len(results), "killed": killed, "survived": len(survived),
-                            "percent": round(score, 1)},
+                          "sources": args.source or [], "patches": args.patch or [], "build": args.build,
+                          "mutantTimeout": per_mutant},
+                  "score": {**counts, "valid": valid, "detected": detected, "percent": round(score, 1)},
                   "mutants": results}
         with open(args.report, "w", encoding="utf-8") as f:
             f.write(_json(report, indent=2) + "\n")
@@ -315,16 +354,25 @@ def main(argv: List[str] = None) -> int:
                         f'else {DEFAULT_TIMEOUT:g})')
     p.add_argument("--no-shrink", action="store_true",
                    help="do not shrink counterexamples found among random cases")
+    p.add_argument("--fail-fast", action="store_true",
+                   help="stop at the first implementation that fails, without shrinking "
+                        "(for running smh check as the test command of a mutation tool)")
     add_sampling(p)
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("mutate", help="measure how strong a check is: how many small changes to the code it catches")
     p.add_argument("config")
     p.add_argument("--impl", metavar="NAME", help="the implementation to mutate (needed when the config has several)")
-    p.add_argument("--source", action="append", required=True, metavar="FILE[:START-END]",
+    p.add_argument("--source", action="append", metavar="FILE[:START-END]",
                    help="a source file of that implementation to mutate, optionally only lines START-END "
                         "(repeatable; relative to where smh runs). It is changed in place and always restored.")
-    p.add_argument("--max", type=int, help="try at most this many mutants")
+    p.add_argument("--patch", action="append", metavar="DIFF",
+                   help="a hand-written bug as a unified diff (repeatable), applied like a mutant; "
+                        "text before the diff is its description")
+    p.add_argument("--build", metavar="COMMAND",
+                   help="run this in the config's directory after each change; a failure marks the mutant "
+                        "invalid (Python, JavaScript and C are syntax-checked without it)")
+    p.add_argument("--max", type=int, help="try at most this many generated mutants")
     p.add_argument("--min-score", type=float, metavar="PERCENT", help="exit 1 when fewer mutants are killed")
     p.add_argument("--report", help="write every mutant and its outcome to this JSON file")
     p.add_argument("--domain", help='use this domain file instead of the config\'s "domain"')

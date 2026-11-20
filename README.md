@@ -215,26 +215,47 @@ ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 
 ## How strong is a check?
 
-A check that passes may mean the code is right, or that the check could not have noticed it being wrong: the domain never reaches the input that matters, `observe` leaves out the field that changes, or the judge accepts too much. `smh mutate` measures this. It makes many small changes to the implementation's source, one at a time (`<` to `<=`, `and` to `or`, `true` to `false`, a constant plus one, a negation dropped, a call or assignment deleted), and runs the check on each. A change the check fails on is *killed*; one it passes *survives*, and shows a change the check cannot see.
+A check that passes may mean the code is right, or that the check could not have noticed it being wrong: the domain never reaches the input that matters, `observe` leaves out the field that changes, or the judge accepts too much. `smh mutate` measures this by changing the implementation and seeing whether the check notices. The check must pass on the unchanged implementation first.
+
+**Generated mutants.** `--source FILE[:START-END]` makes small changes one at a time: `<` to `<=`, `and` to `or`, `true` to `false`, a constant plus one, a negation dropped, a call or assignment deleted. Comments, strings and C preprocessor lines are left alone.
+
+**Hand-written bugs.** `--patch FILE.diff` applies a unified diff as one mutant; text before the diff is its description. Syntactic mutants rarely look like real mistakes, so the skill has the agent write the bugs this code could plausibly contain (overflow, Unicode, ordering, a hard-coded limit, state kept too long) and checks that the check catches them.
 
 ```bash
-python3 -m smh mutate examples/gate/smh.json --impl c --source examples/gate/impl_c/gate.c:8-20
+python3 -m smh mutate examples/gate/smh.json --impl c \
+  --patch examples/gate/bugs/approved-skips-guards.diff \
+  --patch examples/gate/bugs/ask-ignores-agent.diff \
+  --patch examples/gate/bugs/only-two-guards.diff
 ```
 
 ```
-SURVIVED  examples/gate/impl_c/gate.c:16:26  < to <=
+SURVIVED  examples/gate/impl_c/gate.c:16:1  only-two-guards.diff: Only the first two guards are consulted (a hard-coded limit).
+          cases run this line (e.g. {"decision": "allow", ...}), but none shows the change: the domain may lack the input that would (other values, longer lists), ...
   - for (size_t i = 0; i < guard_count; i++) {
-  + for (size_t i = 0; i <= guard_count; i++) {
-mutants   c: the check kills 10 of 11 (91%) on all 126 cases
+  + for (size_t i = 0; i < guard_count && i < 2; i++) {
+mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
+          killed 2, crashed 0, timed out 0, survived 1 (not reached 0, reached 1); invalid 0, equivalent 0
 ```
 
-The survivor is real: it reads one element past the array, which happens to be `false`, so no output changes. Output comparison cannot see memory errors; building the probe with a sanitizer would. The Python and JavaScript gates score 100%. With a domain where `hasAgent` is always true, the JavaScript gate's `||` to `&&` mutant survives, pointing straight at the field the domain never varies.
+The gate's domain has at most two guards, so a bug that ignores the third cannot show. With `"maxLen": 3` the same patch is killed.
 
-- The check must pass on the unmodified implementation first.
+**What each mutant becomes.**
+
+| Outcome | Meaning | In the score |
+|---|---|---|
+| killed | the check reports mismatches or rejections | detected |
+| crashed, timeout | a subject crashed or hung on it | detected |
+| survived | the check passes | missed |
+| invalid | it does not parse or build (Python is compiled, JavaScript checked with `node --check`, C with `cc -fsyntax-only`; `--build CMD` for anything else) | left out |
+| equivalent | it compiles to the same code as the original (Python bytecode, C assembly at `-O2`), so it cannot change behavior | left out |
+
+**Why a mutant survived.** For each survivor, `smh mutate` inserts a crash at its line and runs the check again. If the check still passes, no case runs that line: the domain is the gap. If it fails, cases do run the line but none shows the change: the domain may still lack the right values, `observe` may miss the field, the judge may be too lenient, or the mutant is equivalent in a way the compiler cannot see. On the C gate, `i <= guard_count` survives as "reached": it reads one element past the array, which happens to be `false`, and output comparison cannot see memory errors.
+
 - Source files are changed in place and always restored. A backup sits next to each file while mutating; if a run is killed, the next one refuses to start until the backup is dealt with.
-- Mutate only code the implementation actually runs (`--source FILE:START-END` limits the lines). If nothing is killed, the tool asks whether the lines run at all.
-- Some survivors change nothing observable (equivalent mutants). Look at each one before widening the check.
-- `--min-score PERCENT` makes the exit code 1 below a threshold; `--report` writes every mutant and its outcome.
+- Mutate only code the implementation runs; `--source FILE:START-END` limits the lines.
+- `--min-score PERCENT` makes the exit code 1 below a threshold; `--report` writes every mutant, its outcome, an input that killed it, and the reach diagnosis.
+
+**Mature mutation tools.** For richer, syntax-tree-based mutants, use your language's mutation tool with `smh check` as its test: mutmut or cosmic-ray (Python), Stryker (JavaScript/TypeScript), PIT (Java), cargo-mutants (Rust). Give it `smh check smh.json --only NAME --fail-fast` as the test command, or wrap that in one test of your suite; `--fail-fast` stops at the first failing implementation and skips shrinking. Recipes are in [skills/semantic-modeling/reference.md](skills/semantic-modeling/reference.md).
 
 ## Tracking source changes
 
@@ -257,7 +278,7 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - Finite domains, enumerated in full or sampled; infinite domains, generated at random with boundary values.
 - Checking implementations against a semantic model (compute mode), and with a judge (judge mode).
 - Shrinking counterexamples found among random cases.
-- Mutation testing (`smh mutate`): how many small changes to the code a check catches.
+- Mutation testing (`smh mutate`): generated mutants and hand-written bug patches, with invalid and equivalent mutants left out of the score and a reach diagnosis for each survivor.
 - Stateful checks over sequences of operations, with the first differing step reported.
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
 - An agent skill for writing semantic models (`skills/semantic-modeling/`).
