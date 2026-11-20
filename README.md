@@ -345,6 +345,10 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - **Sequences are replayed one at a time from a fresh state.** Concurrency and interleavings are not explored.
 - **Lean enumerations need hand-written `FromJson` instances** that read JSON strings (see `examples/gate/lean/Gate.lean`).
 
+## License
+
+MIT; see [LICENSE](LICENSE).
+
 ## Running the tests
 
 ```bash

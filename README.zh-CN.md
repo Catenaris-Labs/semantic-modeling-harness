@@ -345,6 +345,10 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - **序列从全新状态逐个重放。** 不探索并发和交错执行。
 - **Lean 里的枚举类型需要手写 `FromJson` 实例**，从 JSON 字符串读取（见 `examples/gate/lean/Gate.lean`）。
 
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
+
 ## 运行测试
 
 ```bash
