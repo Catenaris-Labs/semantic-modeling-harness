@@ -36,7 +36,7 @@ subDir = "lean"
 | Command | What it does |
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite` (also above 10^100 cases, as deep recursive types and long sequences reach; such domains are sampled). |
-| `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
+| `smh enumerate <domain> [--sample N --seed S]` | Print cases, one per line, as smh sends them: `{"id": 0, "input": {...}}`. |
 | `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--jobs N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`, `--jobs`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. `check` exits 1 on changed spans, with suggested new lines when it finds the span's first and last lines; spans that only moved are reported as MOVED (exit 0). `pin` follows moved spans and refuses to re-pin changed ones without `--force` (exit 1); lines past the end of the file are an error (exit 2) until fixed. |
@@ -76,7 +76,7 @@ and are split like a shell command line (no pipes or redirection).
 |---|---|
 | `{"bool": true}` | `false`, `true` |
 | `{"enum": [v, ...]}` | the listed JSON values |
-| `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound |
+| `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound. `{"int": {"min": lo, "max": hi, "edges": [3652059]}}` adds your own boundary values (with their neighbors) to random cases |
 | `{"optional": T}` | `null` or a T |
 | `{"list": {"of": T, "minLen": a, "maxLen": b}}` | lists of T; no `maxLen` means unbounded |
 | `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b}}` | strings; finite only with both `alphabet` and `maxLen`. Random strings sometimes take a buffer-boundary length (255–257, 1023–1024, 4095–4097, 65535–65536) when `maxLen` allows. `"surrogates": true` adds lone U+D800 and U+DFFF |
@@ -227,6 +227,7 @@ name: smh warns when the baseline has no results for a name it checks
 ## Mutant report
 
 `smh mutate --report` writes `{"run": {...}, "score": {...}, "mutants": [...]}`.
+`run` has `jobs` (processes in all) and `workers` (mutants tried at once).
 `score` has `killed`, `crashed`, `timeout`, `fixes-known`, `survived`, `invalid`,
 `equivalent`, `valid`, `detected` and `percent`. Each mutant has `label` (the
 operator or the patch and its description), `path`, `line`, `column`,
@@ -259,7 +260,10 @@ Comparison is strict JSON equality on the observed fields (within any
 per-field `tolerance` for numbers; a non-finite double equals its string
 form, e.g. `NaN` and `"NaN"`): `true` differs from
 `1`, a missing field differs from `null`, `1` equals `1.0`. Two `error`
-answers agree.
+answers agree, unless the domain has `"compareErrors": true`: then their texts
+must be equal too. When the specification names the exception (ValueError,
+not OverflowError), have probes and model report the class name only, and
+set `compareErrors`; otherwise a wrong exception class goes unnoticed.
 
 ## Probe templates
 
@@ -297,7 +301,9 @@ for line in sys.stdin:
         result = thing(i["a"], i["b"])
         answer = {"id": case["id"], "output": {"result": result}}
     except Exception as e:            # the code failed on this input
-        answer = {"id": case["id"], "error": f"{type(e).__name__}: {e}"}
+        # The class only: with "compareErrors": true it is compared with the
+        # model's, and messages differ between implementations.
+        answer = {"id": case["id"], "error": type(e).__name__}
     print(json.dumps(answer))
 ```
 
@@ -437,7 +443,9 @@ The workflow in `SKILL.md` points here as "→ G: section".
   it.
 - If the docs or the standard cannot be read (offline, none exist), say so,
   write the rules from what you know, mark which rest on memory, and treat
-  them as less certain in the report.
+  them as less certain in the report. Docstrings and comments in the code
+  are documentation too: read them before the code itself, cite them, and
+  note that they are the authors' own claims, not an outside specification.
 - For a small function the model may end up shaped like the code anyway. That
   is acceptable when the rules came from the docs; the defense is then typed
   intermediate forms and theorems that state the rules independently of how
@@ -447,8 +455,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
 
 - Most bugs show up on small inputs: start with short lists, few enum values
   and small int ranges, so `smh check` is exhaustive. `smh count` gives the
-  size; keep exhaustive runs under roughly 100k cases as `smh count` counts
-  them (before any precondition), or use `--sample N`. A precondition can
+  size. Exhaustive runs go in batches, so millions of cases are fine when a
+  subject is fast (3.6 million took a little over two minutes); beyond that,
+  or for slow subjects, use `--sample N`. `smh count` counts before any
+  precondition. A precondition can
   drop a large share (duplicate keys in small key alphabets); its statistics
   line gives the cases actually checked.
 - Then widen (drop `maxLen`, `{"int": [0, null]}`, strings without `maxLen`):
@@ -460,6 +470,11 @@ The workflow in `SKILL.md` points here as "→ G: section".
   names (to tell which one an operation acted on), and the boundary characters
   you want: an alphabet replaces the built-in ones. A character repeated in
   the alphabet is drawn more often; enumeration is unchanged.
+- **Text with a fixed shape** (dates, versions, addresses): one alphabet
+  rarely produces a valid one. Send the parts as separate fields (each with
+  its own alphabet, valid and invalid values) and have the probe and the
+  model join them the same way; say so in the probe. Joining is translation,
+  not logic.
 - **Doubles.** Use `{"float": {...}}` for numeric inputs; add `"special": true`
   when the code should handle NaN and infinities. Give float outputs a
   `tolerance` unless the specification fixes every bit. Uniform random
@@ -543,12 +558,15 @@ The workflow in `SKILL.md` points here as "→ G: section".
   not use `@[implemented_by]`, `@[extern]` or `partial` in the model.
 - Lean's `Nat`/`Int` never overflow: for fixed-width code use
   `UInt32`/`Int32`-style types or bound the domain, and say which.
-- Floating point: specify the exact result (convert doubles to `Rat`, compute,
-  round once at the end, as in `examples/variance/lean`) rather than another
-  floating-point algorithm, and compare with a `tolerance`; read and write
-  doubles as `Smh.F64`. `Rat` is in Lean core (with `Rat.floor`, `Rat.ceil`).
-  Concrete examples about doubles or rationals in theorems need
-  `decide +kernel`; `rfl` and plain `decide` get stuck.
+- Floating point: specify the exact result rather than another floating-point
+  algorithm: convert doubles with `Smh.floatToRat`, compute in `Rat`, and
+  round once at the end with `Smh.ratToFloat` (nearest double, ties to even,
+  subnormals and overflow as IEEE 754), as in `examples/variance/lean`. Read
+  and write doubles as `Smh.F64`. `Rat` is in Lean core (with `Rat.floor`,
+  `Rat.ceil`).
+- Concrete examples in theorems (`toOrdinal 1 1 1 = 1`, a date's weekday, a
+  rounding) usually need `decide +kernel`: plain `decide` and `rfl` get stuck
+  on ordinary `Int`, `List` and `Rat` computations, not only on doubles.
 - Several correct answers, or a spec saying what an answer must satisfy: write
   a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
   `Smh.serveJudge` for reasons. Unique answers go in `observe` against
@@ -591,7 +609,9 @@ The workflow in `SKILL.md` points here as "→ G: section".
 - After the code changes: `smh trace check`. MOVED spans only shifted (run
   `pin` to record the new lines). For each DRIFT span, re-read the code
   against the model's rules, fix the model or the span's `lines`, rerun the
-  check, and only then `smh trace pin --force`. smh suggests new lines when it
+  check, and only then `smh trace pin --force`. The same goes for a span
+  whose `lines` you corrected after pinning (an off-by-one): fix `lines`,
+  check the first and last lines `pin` prints, and pin with `--force`. smh suggests new lines when it
   finds the span's pinned first and last lines elsewhere in the file; a
   rewrite leaves no such trace, so find each definition by reading.
 - A new version of the code does not change the model by itself: the rules
@@ -644,6 +664,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
    `smh mutate smh.json --impl NAME --patch bugs/one.diff --patch bugs/two.diff --report bugs.json`
 3. **Generated mutants** for breadth:
    `smh mutate smh.json --impl NAME --source path/to/code.py:START-END --report mutants.json`.
+   Labels ending "(in an assert)" change an assertion: survivors among them
+   are usually weakened checks, equivalent unless the assertion is how the
+   code reports errors. A crashed mutant's detail ends with the last line of
+   its stderr (often an exception when the module loads).
    Point `--source` at lines the implementation runs for this unit, not the
    probe or the model. Use `--build` for languages other than Python,
    JavaScript and C, so mutants that do not build count as invalid.
@@ -663,7 +687,8 @@ The workflow in `SKILL.md` points here as "→ G: section".
      `--observe` widened, and say which oracle killed it;
    - reach unknown: the line runs when the code loads (a definition, a class
      attribute, a module constant), or no probe could be inserted; read it
-     and decide;
+     and decide. These can be real gaps: a deleted `__radd__ = __add__`
+     surviving means `td + date` is never checked;
    - equivalent: say why, or name what the harness cannot observe (a memory
      error in C: a limit of the check, not a pass).
    `smh mutate` prints survivors grouped by these diagnoses. A model that

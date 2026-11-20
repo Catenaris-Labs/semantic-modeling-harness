@@ -50,7 +50,8 @@ class Checker:
         if semantics is None:
             semantics = self.run_semantics(cases, locate)
         impl = run_subject(impl_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate)
-        mismatches = (diff(cases, semantics, impl, self.domain.observe, self.domain.tolerance)
+        mismatches = (diff(cases, semantics, impl, self.domain.observe, self.domain.tolerance,
+                            self.domain.compare_errors)
                       if semantics is not None else [])
         rejected = (judge_mod.rejections(self.judge_cmd, cases, impl, cwd=self.cwd,
                                          timeout=self.timeout, locate=locate)

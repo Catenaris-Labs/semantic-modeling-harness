@@ -60,6 +60,8 @@ Outputs are compared as JSON values, without any one language's loose equality:
 
 An `error` on one side and an `output` on the other disagree. Two `error`s agree. So the semantic model can answer `error` to say that the code should fail on this input.
 
+With `"compareErrors": true` in the domain file, two `error`s agree only when their texts are equal. Use it when the specification names the error (`ValueError`, not `OverflowError`): have the probes and the model write the error's class or kind, not a message.
+
 ## Judge
 
 A judge is for inputs with more than one correct answer. smh runs the implementation first, then sends the judge one line per case with the implementation's answer:
@@ -137,7 +139,7 @@ Each field of `domain.json` is an object with one key:
 |---|---|
 | `{"bool": true}` | `false`, `true` |
 | `{"enum": ["a", "b"]}` | the listed values |
-| `{"int": [0, 3]}` | integers 0 to 3 inclusive; `null` for no bound |
+| `{"int": [0, 3]}` | integers 0 to 3 inclusive; `null` for no bound. The form `{"int": {"min": 0, "max": null, "edges": [3652059]}}` also mixes the listed values and their neighbors into random cases |
 | `{"optional": T}` | `null`, or any value of T |
 | `{"list": {"of": T, "maxLen": 2}}` | lists of values of T; `minLen` optional; no `maxLen` means unbounded length |
 | `{"string": {"alphabet": "ab", "maxLen": 3}}` | strings; `minLen` optional. Without `alphabet`, common characters plus boundary characters; without `maxLen`, unbounded length. `"surrogates": true` adds the lone UTF-16 surrogates U+D800 and U+DFFF (JSON carries them as `"\ud800"`; Python cannot write them as UTF-8, JavaScript can hold them, Lean and Rust strings cannot) |

@@ -17,7 +17,8 @@ class BaselineTest(unittest.TestCase):
     def test_known_differences_do_not_fail(self):
         result = smh("check", "examples/gate/smh.buggy.json", "--baseline", self.known)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("on all 126 cases (4 known differences from the baseline)", result.stdout)
+        self.assertIn("no new differences from the semantic model on all 126 cases "
+                      "(4 known differences from the baseline)", result.stdout)
 
     def test_a_name_missing_from_the_baseline_is_warned_about(self):
         config = write_config(self.tmp, {"domain": os.path.join(GATE, "domain.json"),

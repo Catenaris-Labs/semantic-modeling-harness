@@ -5,14 +5,15 @@ import math
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
-def view(answer: Dict[str, Any], observe: List[str]) -> Any:
+def view(answer: Dict[str, Any], observe: List[str], compare_errors: bool = False) -> Any:
     """The part of an answer that counts for comparison.
 
     A field the subject did not write is left out, so it never looks the same
-    as a field written as null.
+    as a field written as null. Errors all look alike, unless `compare_errors`:
+    then their text counts too (have both sides report, say, the class name).
     """
     if "error" in answer:
-        return {"error": True}
+        return {"error": answer["error"] if compare_errors else True}
     out = answer["output"]
     return {name: out[name] for name in observe if name in out}
 
@@ -100,12 +101,12 @@ def first_difference(a: Any, b: Any, path: str = "",
 
 def diff(cases: Iterable[Dict[str, Any]], semantics: Dict[int, Dict[str, Any]],
          impl: Dict[int, Dict[str, Any]], observe: List[str],
-         tolerance: Optional[Dict[str, Tolerance]] = None) -> List[Dict[str, Any]]:
+         tolerance: Optional[Dict[str, Tolerance]] = None, compare_errors: bool = False) -> List[Dict[str, Any]]:
     """Every case where the two sides disagree on an observed field."""
     mismatches = []
     for case in cases:
         i = case["id"]
-        expected, actual = view(semantics[i], observe), view(impl[i], observe)
+        expected, actual = view(semantics[i], observe, compare_errors), view(impl[i], observe, compare_errors)
         if not views_same(expected, actual, tolerance):
             mismatches.append({
                 "id": i,

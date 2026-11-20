@@ -155,6 +155,36 @@ class ParallelTest(unittest.TestCase):
         self.assertIn('"jobs" must be a positive integer', result.stderr)
 
 
+class ErrorComparisonTest(unittest.TestCase):
+    def test_errors_agree_unless_compared(self):
+        from smh.diff import diff
+        cases = [{"id": 0, "input": {}}]
+        model = {0: {"id": 0, "error": "ValueError"}}
+        impl = {0: {"id": 0, "error": "OverflowError"}}
+        self.assertEqual(diff(cases, model, impl, ["r"]), [])
+        (m,) = diff(cases, model, impl, ["r"], compare_errors=True)
+        self.assertEqual((m["semantics"], m["implementation"]), ({"error": "ValueError"}, {"error": "OverflowError"}))
+        self.assertEqual(diff(cases, model, {0: {"id": 0, "error": "ValueError"}}, ["r"], compare_errors=True), [])
+        self.assertTrue(Domain({"fields": {"n": {"bool": True}}, "compareErrors": True}).compare_errors)
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"n": {"bool": True}}, "compareErrors": "yes"})
+
+    def test_semantics_override_is_named_in_the_output(self):
+        result = smh("check", "examples/gate/smh.json", "--only", "c", "--semantics", "python3 impl_python.py")
+        self.assertIn("ok        c: agrees with the --semantics reference on all 126 cases", result.stdout)
+
+
+class IntEdgesTest(unittest.TestCase):
+    def test_own_edges_and_neighbors(self):
+        d = Domain({"fields": {"n": {"int": {"min": 0, "max": None, "edges": [3652059]}}}})
+        values = {c["input"]["n"] for c in d.sample(3000, seed=1)}
+        self.assertTrue({3652058, 3652059, 3652060} & values)
+        self.assertEqual(Domain({"fields": {"n": {"int": {"min": 0, "max": 3}}}}).size(), 4)
+        for bad in ({"min": 0, "max": 3, "edges": [9]}, {"min": 0, "edges": ["x"]}, {"lo": 0}):
+            with self.assertRaises(DomainError):
+                Domain({"fields": {"n": {"int": bad}}})
+
+
 class UnicodeLinesTest(unittest.TestCase):
     def test_line_separators_inside_strings(self):
         # U+2028 and U+0085 are line breaks for str.splitlines() and readline, not for the protocol.

@@ -144,16 +144,16 @@ REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
 
 随机用例出现不一致时，`check` 会**收缩**反例：在同一个输入空间里不断尝试更小的输入（更短的列表和字符串、更接近 0 的整数、更靠前的枚举值），只要仍以同样的方式出错就保留，最后显示找到的最小反例。`--no-shrink` 可以关掉。
 
-`examples/preview` 里有一个 JavaScript 写的截断预览函数，按 UTF-16 单元而不是按字符计数。在 1000 个随机字符串里，`check` 找到 34 个不一致，并收缩成这一个：
+`examples/preview` 里有一个 JavaScript 写的截断预览函数，按 UTF-16 单元而不是按字符计数。在 1000 个随机字符串里，`check` 找到 28 个不一致，并收缩成这一个：
 
 ```bash
 python3 -m smh check examples/preview/smh.buggy.json
 ```
 
 ```
-MISMATCH  javascript-utf16: 34 of 1000 cases differ from the semantic model
+MISMATCH  javascript-utf16: 28 of 1000 cases differ from the semantic model
   input          {"text": "😀", "limit": 1}
-                 (shrunk from case 88; the original is in --report)
+                 (shrunk from case 38; the original is in --report)
   semantics      {"preview": "😀"}
   implementation {"preview": "\ud83d\u2026"}
 ```
@@ -210,10 +210,10 @@ python3 -m smh check examples/ringbuffer/smh.buggy.json
 ```
 
 ```
-precondition: kept 1000 of 1114 inputs; 878 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
-MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
+precondition: kept 1000 of 1119 inputs; 865 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
+MISMATCH  buggy: 707 of 1000 cases differ from the semantic model
   input          {"steps": [{"push": {"x": 0}}, "pop", {"push": {"x": 0}}, "pop"]}
-                 (shrunk from case 40; the original is in --report)
+                 (shrunk from case 74; the original is in --report)
   semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
   implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
   differs at     steps[3].value
@@ -231,7 +231,7 @@ python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # 退�
 ```
 
 ```
-ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 known differences from the baseline)
+ok        javascript-buggy: no new differences from the semantic model on all 126 cases (4 known differences from the baseline)
 ```
 
 有了它，项目在已知 bug 还没修好时也能把 `smh check` 放进 CI；`smh mutate` 也能在有已知 bug 的实现上衡量检查强度：带上 `--baseline` 后，未修改的代码可以通过检查，只有新出现的失败才算杀死变异体。基线里记录、但这次没有出现的差异，工具会提示出来。
@@ -251,7 +251,7 @@ ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 k
 `examples/tree` 计算二叉树的摘要（节点数、高度、中序遍历的值）。用迭代方式写的 JavaScript 版本，在全部 7,204 棵小树和随机的大树上都和模型一致。另一个版本在第一次访问节点时就记录值（变成了前序遍历），被抓住了；在随机的树里，最小的反例被收缩成两个节点，值分别为 0 和 1：
 
 ```
-MISMATCH  javascript-preorder: 663 of 1000 cases differ from the semantic model
+MISMATCH  javascript-preorder: 657 of 1000 cases differ from the semantic model
   input          {"tree": {"node": {"value": 0, "left": {"node": {"value": 1, "left": "leaf", "right": "leaf"}}, "right": "leaf"}}}
   semantics      {"size": 2, "height": 2, "inorder": [1, 0]}
   implementation {"size": 2, "height": 2, "inorder": [0, 1]}
@@ -274,7 +274,7 @@ MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
 
 同样的检查用在 Python 3.9.6 的 `statistics.pvariance` 上（`smh.stdlib.json --sample 3000 --seed 3`），发现它在次正规数输入上会抛出 `AssertionError: negative sum of square deviations`，最小反例收缩为 `{"xs": [5e-324, 0.0]}`。
 
-在 Lean 里，`Smh.F64` 能精确读写双精度数（Lean 自带的 `ToJson Float` 会把 0.30000000000000004 写成 0.3），只有零的符号除外，因为 Lean 的 JSON 数字表示不了 -0；方差模型在这些双精度数所代表的精确有理数上计算。
+在 Lean 里，`Smh.F64` 能精确读写双精度数（Lean 自带的 `ToJson Float` 会把 0.30000000000000004 写成 0.3），只有零的符号除外，因为 Lean 的 JSON 数字表示不了 -0；方差模型在这些双精度数所代表的精确有理数上计算（`Smh.floatToRat`），最后只舍入一次，得到最近的双精度数（`Smh.ratToFloat`；已在 20,000 个用例上和 Python 的 `float(Fraction)` 对比过，包括恰好居中、次正规数和溢出的情况）。
 
 ## Lean 语义模型
 

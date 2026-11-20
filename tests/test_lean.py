@@ -33,7 +33,7 @@ class LeanTest(unittest.TestCase):
         self.assertEqual(lean.returncode, 1)
         self.assertIn("ok        python-reference-model", lean.stdout)
         self.assertIn("ok        ring", lean.stdout)
-        self.assertIn("MISMATCH  buggy: 700 of 1000", lean.stdout)
+        self.assertIn("MISMATCH  buggy: 707 of 1000", lean.stdout)
         python = smh("check", "examples/ringbuffer/smh.json")
         stats = [line for line in lean.stdout.splitlines() if line.startswith("precondition:")]
         self.assertEqual(stats, [line for line in python.stdout.splitlines() if line.startswith("precondition:")])
@@ -74,6 +74,30 @@ class LeanTest(unittest.TestCase):
         self.assertIn("the judge rejects 26 of 65 answers", out)
         if shutil.which("node"):
             self.assertIn("ok        node", out)
+
+    def test_rationals_round_to_the_nearest_double(self):
+        # Smh.ratToFloat against Python's float(Fraction), which rounds correctly:
+        # ties, subnormals, the largest double and overflow included.
+        exe = os.path.join(ROOT, "tests", "lean_f64", ".lake", "build", "bin", "rat-round")
+        python = ("python3 -c \"import json,sys\nfrom fractions import Fraction as F\n"
+                  "for l in sys.stdin:\n c=json.loads(l); i=c['input']; s=i['shift']\n"
+                  " q=F(i['num']*2**s if s>=0 else i['num'], i['den']*(2**-s if s<0 else 1))\n"
+                  " try: x=float(q)\n"
+                  " except OverflowError: x=float('inf') if q>0 else float('-inf')\n"
+                  " print(json.dumps({'id':c['id'],'output':{'x':x,'back':True}}))\"")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+                json.dump({"fields": {
+                    "num": {"int": {"min": None, "max": None,
+                                    "edges": [2 ** 53 + 1, 2 ** 53 + 3, -(2 ** 53 + 1), 2 ** 54 - 1, 3, 1]}},
+                    "den": {"int": {"min": 1, "max": None, "edges": [3, 10, 2 ** 53, 7 ** 30]}},
+                    "shift": {"int": {"min": -1200, "max": 1200,
+                                      "edges": [0, -1074, -1075, -1076, -1022, -1023, 970, 971, 1023, 1024]}}},
+                    "observe": ["x", "back"]}, f)
+            config = write_config(tmp, {"domain": "domain.json", "semantics": python,
+                                        "implementations": {"lean": exe}})
+            result = smh("check", config, "--sample", "20000", "--seed", "3")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_lean_recursive_tree(self):
         result = smh("check", "examples/tree/smh.lean.json", "--only", "python-reference-model", "javascript")

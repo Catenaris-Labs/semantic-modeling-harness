@@ -282,11 +282,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     scope = st.scope(total)
     if st.pre_stats is not None:
         _print_precondition(st.pre_stats)
-    passed = []
-    if st.semantics_cmd is not None:
-        passed.append("agrees with the semantic model")
-    if st.judge_cmd is not None:
-        passed.append("the judge accepts every answer")
+    # With --semantics the reference may be another implementation's probe.
+    reference = "the --semantics reference" if args.semantics else "the semantic model"
 
     failed = False
     report: Dict[str, Any] = {"run": {**_run_info(args, st, total), "shrink": shrink,
@@ -305,17 +302,15 @@ def cmd_check(args: argparse.Namespace) -> int:
         res["truncated"] = (res["mismatchCount"] > len(mismatches) or res["rejectionCount"] > len(rejected)
                             or res["knownCount"] > len(res.get("knownMismatches", [])) +
                             len(res.get("knownRejections", [])))
-        known_note = ""
         if baseline is not None:
             gone = baseline.size(name) - res["knownCount"]
             res["noLongerSeen"] = max(gone, 0)
-            known_note = f' ({res["knownCount"]} known differences from the baseline)' if res["knownCount"] else ""
             if gone > 0 and not args.fail_fast:
                 print(f"note      {name}: {gone} differences in the baseline did not occur this time "
                       "(fixed, or not among these cases)")
         report["results"][name] = res
         if mismatches:
-            _print_failures(f"MISMATCH  {name}: {res['mismatchCount']} of {total} cases differ from the semantic model",
+            _print_failures(f"MISMATCH  {name}: {res['mismatchCount']} of {total} cases differ from {reference}",
                             mismatches, ["semantics", "implementation"], args.show, res["mismatchCount"])
         if rejected:
             _print_failures(f"REJECTED  {name}: the judge rejects {res['rejectionCount']} of {total} answers",
@@ -325,8 +320,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             if res.get("knownCount"):
                 print(f"          (and {res['knownCount']} known differences from the baseline)")
         else:
+            # "agrees on all N cases" only when nothing differed, known or not.
+            known = res.get("knownCount", 0)
+            passed = []
+            if st.semantics_cmd is not None:
+                passed.append(f"agrees with {reference}" if not known else f"no new differences from {reference}")
+            if st.judge_cmd is not None:
+                passed.append("the judge accepts every answer" if not known else "no new rejections by the judge")
             sep = ", on" if len(passed) > 1 else " on"
-            print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}{known_note}")
+            note = f" ({known} known differences from the baseline)" if known else ""
+            print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}{note}")
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
             f.write(_json(report, indent=2) + "\n")
@@ -439,7 +442,11 @@ def cmd_mutate(args: argparse.Namespace) -> int:
                 m, r, still_known = split_known(*checker.run(impl_cmd, cases, semantics, locate=locate))
             except SubjectError as e:
                 status = "timeout" if e.kind == "timeout" else "crashed"
-                return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
+                # The first line says what happened; the last one of stderr
+                # usually says why (an exception raised when the module loads).
+                lines = [line for line in str(e).splitlines() if line.strip()]
+                detail = lines[0] + (f" ... {lines[-1].strip()}" if len(lines) > 1 else "")
+                return mutate_mod.Outcome(status, detail, e.case["input"] if e.case else None)
             if m or r:
                 first = min(m or r, key=size_of)
                 what = f"{len(m)} mismatches" if m else f"{len(r)} rejections"
@@ -560,7 +567,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
           f'invalid {counts["invalid"]}, equivalent {counts["equivalent"]}')
 
     if args.report:
-        report = {"run": {**_run_info(args, st, len(cases)), "implementation": args.impl, "command": impl_cmd,
+        report = {"run": {**_run_info(args, st, len(cases)), "jobs": jobs, "workers": workers_n,
+                          "implementation": args.impl, "command": impl_cmd,
                           "sources": args.source or [], "patches": args.patch or [], "build": args.build,
                           "baseline": os.path.abspath(args.baseline) if args.baseline else None,
                           "mutantTimeout": per_mutant},

@@ -123,6 +123,14 @@ _INT_EDGES = sorted({e for b in (7, 8, 15, 16, 31, 32, 53, 63, 64)
 
 class Int(Type):
     def __init__(self, arg: Any):
+        # [low, high], or {"min": low, "max": high, "edges": [...]}: edges are
+        # the caller's own boundary values, drawn with their neighbors.
+        own: List[Any] = []
+        if isinstance(arg, dict):
+            if not set(arg) <= {"min", "max", "edges"}:
+                raise DomainError(f'int takes [low, high] or {{"min", "max", "edges"}}, got {arg!r}')
+            own = arg.get("edges", [])
+            arg = [arg.get("min"), arg.get("max")]
         if not isinstance(arg, list) or len(arg) != 2:
             raise DomainError(f"int needs [low, high] (either may be null for no bound), got {arg!r}")
         lo, hi = arg
@@ -132,7 +140,14 @@ class Int(Type):
         if lo is not None and hi is not None and lo > hi:
             raise DomainError(f"int range is empty: {arg!r}")
         self.lo, self.hi = lo, hi
-        self.edges = [e for e in _INT_EDGES + [x for x in (lo, hi) if x is not None] if self._inside(e)]
+        if not isinstance(own, list) or any(not isinstance(e, int) or isinstance(e, bool) for e in own):
+            raise DomainError(f'int "edges" must be a list of integers, got {own!r}')
+        for e in own:
+            if not self._inside(e):
+                raise DomainError(f"int edge {e} is outside the range {arg!r}")
+        mine = [x for e in own for x in (e - 1, e, e + 1)]
+        self.edges = list(dict.fromkeys(e for e in mine + _INT_EDGES + [x for x in (lo, hi) if x is not None]
+                                        if self._inside(e)))
 
     def _inside(self, v: int) -> bool:
         return (self.lo is None or v >= self.lo) and (self.hi is None or v <= self.hi)
@@ -832,6 +847,11 @@ class Domain:
         for name in signed:
             abs_tol, rel_tol, _ = self.tolerance.get(name, (0.0, 0.0, False))
             self.tolerance[name] = (abs_tol, rel_tol, True)
+        # Whether two errors agree only when their texts are equal (by default
+        # any two errors agree, so the model need not copy messages).
+        self.compare_errors = raw.get("compareErrors", False)
+        if not isinstance(self.compare_errors, bool):
+            raise DomainError(f'"compareErrors" must be true or false, got {self.compare_errors!r}')
         # The field holding a sequence of operations, if any: a precondition
         # can name a step of it that is not allowed, and smh drops that step.
         self.steps: Optional[str] = raw.get("steps")

@@ -216,7 +216,10 @@ def mutants(path: str, text: str, lines: Optional[Tuple[int, int]] = None) -> Li
             col = s - line_starts[line - 1]
             before = source_lines[line - 1]
             after = before[:col] + new + before[col + (e - s):]
-            found[mutated] = Mutant(path, line, col + 1, name, before, after, mutated)
+            # A changed assertion can only make the code fail less: such
+            # survivors are usually weakened checks, so say so in the label.
+            label = name + (" (in an assert)" if _ASSERT.match(before) else "")
+            found[mutated] = Mutant(path, line, col + 1, label, before, after, mutated)
     for no, replacement in _deletions(path, text, mask, line_starts):
         if lines and not (lines[0] <= no <= lines[1]):
             continue
@@ -227,6 +230,9 @@ def mutants(path: str, text: str, lines: Optional[Tuple[int, int]] = None) -> Li
             col = len(replacement) - len(replacement.lstrip()) + 1
             found[mutated] = Mutant(path, no, col, "statement deleted", source_lines[no - 1], replacement, mutated)
     return sorted(found.values(), key=lambda mu: (mu.line, mu.column, mu.operator))
+
+
+_ASSERT = re.compile(r"\s*(assert\b|assert\s*\(|console\.assert\s*\(|static_assert\b)")
 
 
 def _line_of(line_starts: List[int], pos: int) -> int:

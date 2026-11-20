@@ -144,16 +144,16 @@ A field with no upper bound makes the domain infinite: `{"int": [0, null]}`, `{"
 
 When random cases fail, `check` **shrinks** the counterexamples: it keeps trying smaller inputs from the same domain (shorter lists and strings, integers closer to 0, earlier enum values) while they still fail the same way, and shows the smallest it finds. `--no-shrink` turns this off.
 
-`examples/preview` has a JavaScript preview function that counts UTF-16 units instead of characters. Among 1000 random strings, `check` finds 34 failures and shrinks them to this one:
+`examples/preview` has a JavaScript preview function that counts UTF-16 units instead of characters. Among 1000 random strings, `check` finds 28 failures and shrinks them to this one:
 
 ```bash
 python3 -m smh check examples/preview/smh.buggy.json
 ```
 
 ```
-MISMATCH  javascript-utf16: 34 of 1000 cases differ from the semantic model
+MISMATCH  javascript-utf16: 28 of 1000 cases differ from the semantic model
   input          {"text": "😀", "limit": 1}
-                 (shrunk from case 88; the original is in --report)
+                 (shrunk from case 38; the original is in --report)
   semantics      {"preview": "😀"}
   implementation {"preview": "\ud83d\u2026"}
 ```
@@ -210,10 +210,10 @@ python3 -m smh check examples/ringbuffer/smh.buggy.json
 ```
 
 ```
-precondition: kept 1000 of 1114 inputs; 878 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
-MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
+precondition: kept 1000 of 1119 inputs; 865 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
+MISMATCH  buggy: 707 of 1000 cases differ from the semantic model
   input          {"steps": [{"push": {"x": 0}}, "pop", {"push": {"x": 0}}, "pop"]}
-                 (shrunk from case 40; the original is in --report)
+                 (shrunk from case 74; the original is in --report)
   semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
   implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
   differs at     steps[3].value
@@ -231,7 +231,7 @@ python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # exit
 ```
 
 ```
-ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 known differences from the baseline)
+ok        javascript-buggy: no new differences from the semantic model on all 126 cases (4 known differences from the baseline)
 ```
 
 This is what lets `smh check` run in a project's CI while known bugs are open, and lets `smh mutate` measure a check on an implementation that has them: with `--baseline`, the unchanged code passes, and a mutant counts as detected only by new failures. Differences in the baseline that no longer occur are noted.
@@ -251,7 +251,7 @@ Each reference uses one level of `maxDepth`, so this domain holds every tree up 
 `examples/tree` summarizes a binary tree (size, height, in-order values). An iterative JavaScript version agrees with the model on all 7,204 small trees and on random ones. A version that records each value on its first visit (pre-order) is caught; among random trees the smallest counterexample is shrunk to two nodes with the values 0 and 1:
 
 ```
-MISMATCH  javascript-preorder: 663 of 1000 cases differ from the semantic model
+MISMATCH  javascript-preorder: 657 of 1000 cases differ from the semantic model
   input          {"tree": {"node": {"value": 0, "left": {"node": {"value": 1, "left": "leaf", "right": "leaf"}}, "right": "leaf"}}}
   semantics      {"size": 2, "height": 2, "inorder": [1, 0]}
   implementation {"size": 2, "height": 2, "inorder": [0, 1]}
@@ -274,7 +274,7 @@ MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
 
 The same check against Python 3.9.6's `statistics.pvariance` (`smh.stdlib.json --sample 3000 --seed 3`) finds it failing with `AssertionError: negative sum of square deviations` on subnormal inputs, shrunk to `{"xs": [5e-324, 0.0]}`.
 
-In Lean, `Smh.F64` reads and writes doubles exactly (Lean's own `ToJson Float` rounds 0.30000000000000004 to 0.3), except the sign of zero, which Lean's JSON numbers cannot hold; and the variance model computes on the exact rationals the doubles stand for.
+In Lean, `Smh.F64` reads and writes doubles exactly (Lean's own `ToJson Float` rounds 0.30000000000000004 to 0.3), except the sign of zero, which Lean's JSON numbers cannot hold; and the variance model computes on the exact rationals the doubles stand for (`Smh.floatToRat`), rounding once at the end to the nearest double (`Smh.ratToFloat`, checked against Python's `float(Fraction)` on 20,000 cases including ties, subnormals and overflow).
 
 ## Lean semantic models
 

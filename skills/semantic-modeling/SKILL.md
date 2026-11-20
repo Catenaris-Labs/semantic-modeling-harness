@@ -85,7 +85,9 @@ later (ground rule 7), selected with `--semantics "<model> <variant>"`.
 ### 4. Write a probe per implementation
 It calls the real code, replaces every external dependency with the value in
 `input`, starts each case from fresh state, reports failures as `error`
-instead of crashing, reads to end of input and exits 0. → reference: Probe templates
+(the exception's class; set `"compareErrors": true` when the class is
+specified) instead of crashing, reads to end of input and exits 0. One probe
+may serve several implementations, selected by an argument. → reference: Probe templates
 
 ### 5. Write the semantic model
 Prefer Lean: computable definitions served by the `Smh` library

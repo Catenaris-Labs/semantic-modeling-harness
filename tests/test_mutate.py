@@ -33,6 +33,13 @@ class MutantGenerationTest(unittest.TestCase):
         self.assertEqual(deleted, {1, 2, 7})
         self.assertFalse([m for m in mutants("x.c", "x = 1\n") if m.operator == "statement deleted"])
 
+    def test_mutants_in_assertions_are_labeled(self):
+        from smh.mutate import mutants
+        py = "def f(x):\n    assert x < 3\n    return x < 3\n"
+        labels = {(m.line, m.operator) for m in mutants("x.py", py)}
+        self.assertIn((2, "< to <= (in an assert)"), labels)
+        self.assertIn((3, "< to <="), labels)
+
     def test_equivalence_ignores_positions_but_not_behavior(self):
         # Python 3.11+ records column positions in code objects; they must not
         # make an equivalent mutant look different.
@@ -265,6 +272,19 @@ class MutateTest(unittest.TestCase):
                                  "--impl", "python", "--source", self.source + ":10-23", "--max", "2"],
                                 capture_output=True, text=True, env={**env, "PYTHONPATH": ROOT})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_crash_detail_keeps_the_reason_and_report_records_workers(self):
+        # A mutant that breaks the module at import: its detail ends with the error.
+        patch = self.write_patch("import.diff", "Breaks at import.", "class Gate", "raise RuntimeError('boom at import')\nclass Gate")
+        report = os.path.join(self.tmp, "c.json")
+        result = self.mutate_patches("--patch", patch, "--report", report, "--jobs", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(report, encoding="utf-8") as f:
+            data = json.load(f)
+        (m,) = data["mutants"]
+        self.assertEqual(m["status"], "crashed")
+        self.assertIn("RuntimeError: boom at import", m["detail"])
+        self.assertEqual((data["run"]["jobs"], data["run"]["workers"]), (2, 1))
 
     def test_interrupted_run_is_detected(self):
         with open(self.source + ".smh-mutate-backup", "w", encoding="utf-8") as f:

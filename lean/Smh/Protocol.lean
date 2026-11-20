@@ -163,6 +163,46 @@ def floatToJson (x : Float) : Json :=
       let k := (-e).toNat
       Json.num ⟨signed (m * 5 ^ k), k⟩
 
+/-- The exact rational value of a finite double, from its bits (NaN and the
+infinities, which have none, give 0). -/
+def floatToRat (x : Float) : Rat :=
+  if x.isNaN || x.isInf then 0 else
+    let bits := x.toBits.toNat
+    let expField := (bits >>> 52) % 2048
+    let frac := bits % 2 ^ 52
+    let (m, e) : Nat × Int :=
+      if expField == 0 then (frac, -1074) else (frac + 2 ^ 52, (expField : Int) - 1075)
+    let r : Rat := if e ≥ 0 then ((m * 2 ^ e.toNat : Nat) : Rat) else mkRat m (2 ^ (-e).toNat)
+    if bits >>> 63 == 1 then -r else r
+
+/-- The double nearest a rational, rounding once (ties to even), as IEEE 754
+and Python's `float(Fraction(...))` do: subnormals included, and values
+beyond the largest double become an infinity. Compute exactly in `Rat`,
+then convert with this at the end. -/
+def ratToFloat (q : Rat) : Float :=
+  if q.num == 0 then 0 else
+    let n := q.num.natAbs
+    let d := q.den
+    -- n / (d * 2^e), as a fraction of naturals
+    let parts (e : Int) : Nat × Nat :=
+      if e ≥ 0 then (n, d * 2 ^ e.toNat) else (n * 2 ^ (-e).toNat, d)
+    -- the exponent that puts the quotient in [2^52, 2^53), but not below
+    -- the subnormal exponent
+    let e0 : Int := (Nat.log2 n : Int) - (Nat.log2 d : Int) - 52
+    let e1 : Int := if (parts e0).1 < 2 ^ 52 * (parts e0).2 then e0 - 1 else e0
+    let e : Int := max e1 (-1074)
+    let (a, b) := parts e
+    let m0 := a / b
+    let r := a % b
+    let m := if 2 * r > b || (2 * r == b && m0 % 2 == 1) then m0 + 1 else m0
+    let (m, e) : Nat × Int := if m == 2 ^ 53 then (2 ^ 52, e + 1) else (m, e)
+    let magnitude : Nat :=
+      if m < 2 ^ 52 then m                                     -- subnormal, or zero
+      else if e + 1075 ≥ 2047 then 0x7FF0000000000000          -- infinity
+      else ((e + 1075).toNat <<< 52) ||| (m - 2 ^ 52)
+    let bits := if q.num < 0 then magnitude ||| (1 <<< 63) else magnitude
+    Float.ofBits (UInt64.ofNat bits)
+
 /-- A double whose JSON form is exact: use it for float fields of inputs and outputs.
 The one exception is the sign of zero: Lean's JSON numbers have no -0, so -0.0
 is read and written as 0. -/

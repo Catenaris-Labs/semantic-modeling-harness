@@ -1,5 +1,5 @@
 name = "f64echo"
-defaultTargets = ["f64-echo", "judge-except"]
+defaultTargets = ["f64-echo", "judge-except", "rat-round"]
 
 [[require]]
 name = "smh"
@@ -12,3 +12,7 @@ root = "Main"
 [[lean_exe]]
 name = "judge-except"
 root = "JudgeExcept"
+
+[[lean_exe]]
+name = "rat-round"
+root = "RatRound"

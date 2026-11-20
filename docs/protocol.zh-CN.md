@@ -60,6 +60,8 @@ smh 写出的每行里，所有非 ASCII 字符都会转义（`"\u00e9"`、`"\u2
 
 如果一边回答 `error`，另一边回答 `output`，算不一致。两边都回答 `error`，算一致。也就是说，语义模型可以用 `error` 表示“这个输入下代码应该失败”。
 
+输入空间文件里写了 `"compareErrors": true` 时，两边的 `error` 文本相同才算一致。规约指明了错误种类时（比如必须是 `ValueError` 而不是 `OverflowError`）用它，并让探针和语义模型都只写错误的类名或种类，不写错误信息。
+
 ## 判定器
 
 判定器用在正确答案不止一个的地方。工具先跑完实现，再给判定器每个输入写一行，带上实现的答案：
@@ -137,7 +139,7 @@ smh 写出的每行里，所有非 ASCII 字符都会转义（`"\u00e9"`、`"\u2
 |---|---|
 | `{"bool": true}` | `false`、`true` |
 | `{"enum": ["a", "b"]}` | 列出的值 |
-| `{"int": [0, 3]}` | 0 到 3 的整数，含两端。任一端写 `null` 表示无界 |
+| `{"int": [0, 3]}` | 0 到 3 的整数，含两端。任一端写 `null` 表示无界。写成 `{"int": {"min": 0, "max": null, "edges": [3652059]}}` 时，随机用例里还会混入列出的值和它们的相邻值 |
 | `{"optional": T}` | `null`，或 T 的任何取值 |
 | `{"list": {"of": T, "maxLen": 2}}` | 元素取自 T 的列表；可加 `minLen`；不写 `maxLen` 表示长度无界 |
 | `{"string": {"alphabet": "ab", "maxLen": 3}}` | 字符串；可加 `minLen`。不写 `alphabet` 时用常见字符加边界字符，不写 `maxLen` 时长度无界。`"surrogates": true` 会加入孤立的 UTF-16 代理字符 U+D800 和 U+DFFF（JSON 里写成 `"\ud800"`；Python 没法把它写成 UTF-8，JavaScript 能保存，Lean 和 Rust 的字符串存不了） |
