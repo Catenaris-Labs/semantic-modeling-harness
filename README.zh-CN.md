@@ -261,7 +261,7 @@ MISMATCH  javascript-preorder: 663 of 1000 cases differ from the semantic model
 
 ## 浮点数
 
-浮点数有专门的类型 `{"float": {"min": a, "max": b, "special": true}}`：随机生成，并混入各种语言和算法容易出分歧的边界值（±0、次正规数、最大的双精度数、2^53、0.1）。`"special": true` 时还会出现 NaN 和 ±∞；JSON 没有这些值，所以它们以字符串 `"NaN"`、`"Infinity"`、`"-Infinity"` 传递，Python 的 `float()`、JavaScript 的 `Number()` 和 Lean 都能直接读。浮点结果很少能精确到最后一位，所以被比较的字段可以设置容差：`"tolerance": {"variance": {"rel": 1e-9}}`。
+浮点数有专门的类型 `{"float": {"min": a, "max": b, "special": true}}`：随机生成，并混入各种语言和算法容易出分歧的边界值（±0、次正规数、最大的双精度数、2^53、0.1）。`"special": true` 时还会出现 NaN 和 ±∞；JSON 没有这些值，所以它们以字符串 `"NaN"`、`"Infinity"`、`"-Infinity"` 传递，Python 的 `float()`、JavaScript 的 `Number()` 和 Lean 都能直接读。浮点结果很少能精确到最后一位，所以被比较的字段可以设置容差：`"tolerance": {"variance": {"rel": 1e-9}}`。`-0.0` 和 `0` 默认相等，字段列在 `"signedZero"` 里时才区分。
 
 `examples/variance` 检查总体方差。语义模型用分数精确计算，最后只舍入一次。两遍算法的 JavaScript 实现在容差内一致（去掉容差的话，1000 个用例里有 792 个在最后几位上不同）。一遍算法 `E[x²] - E[x]²` 在均匀随机的数据上都能通过，因为数据太分散，不会发生相消；换成一组聚集在 10^9 附近的数据就会被抓住：
 
@@ -364,7 +364,7 @@ python3 -m smh trace pin   examples/gate/trace.json --root examples/gate   # 记
 python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之后检查有没有变
 ```
 
-只用到文件路径、行号和文本指纹，所以对任何语言都适用。
+只用到文件路径、行号和文本指纹，所以对任何语言都适用。如果只是在片段上方插入了几行，`check` 会报"移动"而不是"改动"，`pin` 会记下新的行号。文本有改动的片段，不加 `--force` 就不会重新记录，所以重新 pin 不会悄悄宣称语义模型已经重读过。
 
 ## 现在有什么，没有什么
 

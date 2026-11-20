@@ -402,6 +402,22 @@ class FloatTest(unittest.TestCase):
             with self.assertRaises(DomainError):
                 Domain({"fields": {"x": {"float": bad}}})
 
+    def test_signed_zero_is_opt_in_per_field(self):
+        from smh.diff import diff
+        cases = [{"id": 0, "input": {"n": 0}}]
+        model = {0: {"id": 0, "output": {"a": -0.0, "b": [0.0, -0.0], "c": 1.0}}}
+        impl = {0: {"id": 0, "output": {"a": 0, "b": [0.0, -0.0], "c": 1.0 + 1e-12}}}
+        loose = Domain({"fields": {"n": {"int": [0, 0]}}, "observe": ["a", "b", "c"], "tolerance": {"c": 1e-9}})
+        self.assertEqual(diff(cases, model, impl, loose.observe, loose.tolerance), [])
+        strict = Domain({"fields": {"n": {"int": [0, 0]}}, "observe": ["a", "b", "c"],
+                         "tolerance": {"c": 1e-9}, "signedZero": ["a", "b", "c"]})
+        self.assertEqual([m["at"] for m in diff(cases, model, impl, strict.observe, strict.tolerance)], ["a"])
+        impl[0]["output"]["b"] = [-0.0, -0.0]
+        impl[0]["output"]["a"] = -0.0
+        self.assertEqual(diff(cases, model, impl, strict.observe, strict.tolerance)[0]["at"], "b[0]")
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"n": {"int": [0, 0]}}, "signedZero": "a"})
+
     def test_tolerance(self):
         from smh.diff import diff
         d = Domain({"fields": {"n": {"int": [0, 1]}}, "observe": ["v", "k"],

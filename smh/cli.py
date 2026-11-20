@@ -493,22 +493,34 @@ def cmd_mutate(args: argparse.Namespace) -> int:
 
 def cmd_trace(args: argparse.Namespace) -> int:
     if args.action == "pin":
-        entries = trace_mod.pin(args.file, args.root)
+        entries = trace_mod.pin(args.file, args.root, force=args.force)
+        changed = [e for e in entries if e["status"] == "changed"]
         # Show where each span starts and ends, so an off-by-one span is visible.
         for e in entries:
             first, last = e["first"], e["last"]
-            print(f'pinned {e["semantics"]}  {e["path"]}:{e["lines"][0]}-{e["lines"][1]}')
+            label = {"new": "pinned ", "same": "same   ", "moved": "moved  ", "changed": "CHANGED"}[e["status"]]
+            where = f'{e["path"]}:{e["lines"][0]}-{e["lines"][1]}'
+            if e["status"] == "moved":
+                where += f' (was {e["from"][0]}-{e["from"][1]})'
+            print(f'{label} {e["semantics"]}  {where}')
             print(f"  first: {first}")
             if e["lines"][1] > e["lines"][0]:
                 print(f"  last:  {last}")
+        if changed and not args.force:
+            print(f"not pinned: {len(changed)} span(s) changed since they were pinned. Re-read the semantic "
+                  "model against them (and fix their lines if the code grew or shrank), then pin with --force")
+            return 1
         print(f"pinned {len(entries)} entries")
         return 0
     drifted = trace_mod.check(args.file, args.root)
     for d in drifted:
-        print(f'DRIFT  {d["semantics"]}  {d["path"]}: {d["reason"]}')
+        print(f'{"MOVED " if d.get("moved") else "DRIFT "} {d["semantics"]}  {d["path"]}: {d["reason"]}')
+    changed = [d for d in drifted if not d.get("moved")]
     if not drifted:
         print("ok     every traced source span matches its pinned hash")
-    return 1 if drifted else 0
+    elif not changed:
+        print("ok     the traced text is unchanged, but some of it moved: run smh trace pin to record the new lines")
+    return 1 if changed else 0
 
 
 def main(argv: List[str] = None) -> int:
@@ -605,6 +617,8 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("action", choices=["pin", "check"])
     p.add_argument("file")
     p.add_argument("--root", default=".", help="checkout of the code under test (default: current directory)")
+    p.add_argument("--force", action="store_true",
+                   help="pin: also re-pin spans whose text changed (after re-reading the model against them)")
     p.set_defaults(func=cmd_trace)
 
     args = parser.parse_args(argv)

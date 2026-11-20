@@ -261,7 +261,7 @@ With unbounded integer values the same check also reports that JavaScript reads 
 
 ## Floating point
 
-Doubles get their own domain type, `{"float": {"min": a, "max": b, "special": true}}`: random values mixed with the boundary values where languages and algorithms part ways (±0, subnormals, the largest double, 2^53, 0.1). With `"special": true`, NaN and ±∞ are drawn too; JSON has no such values, so they travel as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, which Python's `float()`, JavaScript's `Number()` and Lean all read. Since floating-point results rarely match to the last bit, an observed field can have a tolerance: `"tolerance": {"variance": {"rel": 1e-9}}`.
+Doubles get their own domain type, `{"float": {"min": a, "max": b, "special": true}}`: random values mixed with the boundary values where languages and algorithms part ways (±0, subnormals, the largest double, 2^53, 0.1). With `"special": true`, NaN and ±∞ are drawn too; JSON has no such values, so they travel as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, which Python's `float()`, JavaScript's `Number()` and Lean all read. Since floating-point results rarely match to the last bit, an observed field can have a tolerance: `"tolerance": {"variance": {"rel": 1e-9}}`. `-0.0` and `0` compare equal unless a field is listed in `"signedZero"`.
 
 `examples/variance` checks population variance. The semantic model computes it exactly with fractions and rounds once. A two-pass JavaScript implementation agrees within the tolerance (without it, 792 of 1000 cases differ in the last bits). A one-pass `E[x²] - E[x]²` version agrees on uniformly random doubles, which are spread too widely to cancel, and is caught by a domain of clustered values near 10^9:
 
@@ -364,7 +364,7 @@ python3 -m smh trace pin   examples/gate/trace.json --root examples/gate   # rec
 python3 -m smh trace check examples/gate/trace.json --root examples/gate   # later, check whether they changed
 ```
 
-Only file paths, line numbers and text hashes are used, so this works for any language.
+Only file paths, line numbers and text hashes are used, so this works for any language. When lines are inserted above a span, `check` reports it as moved, not changed, and `pin` records the new lines. A span whose text changed is not re-pinned unless `--force` is given, so pinning never silently claims the model was re-read.
 
 ## What exists and what does not
 

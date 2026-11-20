@@ -364,6 +364,15 @@ class List_(Type):
 # character outside the BMP (two UTF-16 units in JavaScript), and CJK.
 _CHAR_EDGES = [" ", "\n", "\t", "\u0000", '"', "\\", "é", "é", "​", "中", "😀"]
 _PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+# Lone UTF-16 surrogates, added with "surrogates": true. JSON can carry them
+# (smh sends "\ud800"), JavaScript strings hold them, but they are not
+# Unicode scalar values: Python cannot encode them as UTF-8, and Lean and Rust
+# strings cannot hold them at all.
+_SURROGATES = ["\ud800", "\udfff"]
+# Lengths where buffers and limits often sit, drawn now and then for random
+# strings whose bounds allow them.
+_LONG_LENGTHS = [255, 256, 257, 1023, 1024, 4095, 4096, 4097, 65535, 65536]
+_LONG_CHANCE = 0.03
 
 
 class String(Type):
@@ -373,8 +382,16 @@ class String(Type):
         self.alphabet = arg.get("alphabet")
         if self.alphabet is not None and (not isinstance(self.alphabet, str) or not self.alphabet):
             raise DomainError("string alphabet must be a non-empty string")
+        surrogates = arg.get("surrogates", False)
+        if not isinstance(surrogates, bool):
+            raise DomainError(f'string "surrogates" must be true or false, got {surrogates!r}')
+        self.edges = _CHAR_EDGES + (_SURROGATES if surrogates else [])
+        if surrogates and self.alphabet:
+            self.alphabet += "".join(_SURROGATES)
         self.min_len = arg.get("minLen", 0)
         self.max_len = arg.get("maxLen")
+        self.long = [n for n in _LONG_LENGTHS
+                     if n >= self.min_len and (self.max_len is None or n <= self.max_len)]
         self.chars = List_({"of": {"enum": list(dict.fromkeys(self.alphabet))}, "minLen": self.min_len,
                             "maxLen": self.max_len}) if self.alphabet else None
 
@@ -384,10 +401,13 @@ class String(Type):
     def nth(self, index): return "".join(self.chars.nth(index))
 
     def random(self, rng, size):
-        n = _lengths(self.min_len, self.max_len, rng, size)
+        if self.long and rng.random() < _LONG_CHANCE:
+            n = rng.choice(self.long)
+        else:
+            n = _lengths(self.min_len, self.max_len, rng, size)
         if self.alphabet:
             return "".join(rng.choice(self.alphabet) for _ in range(n))
-        return "".join(rng.choice(_CHAR_EDGES) if rng.random() < 0.15 else rng.choice(_PLAIN) for _ in range(n))
+        return "".join(rng.choice(self.edges) if rng.random() < 0.15 else rng.choice(_PLAIN) for _ in range(n))
 
     def smallest(self):
         return (self.alphabet or "a")[0] * self.min_len
@@ -796,15 +816,22 @@ class Domain:
         # Output fields the semantic model is compared on. A domain checked
         # only by a judge may leave this out.
         self.observe: List[str] = list(observe)
-        # Per observed field: how close numbers must be, as (absolute, relative).
-        self.tolerance: Dict[str, Tuple[float, float]] = {}
+        # Per observed field: how close numbers must be, as (absolute, relative),
+        # and whether the sign of zero counts ("signedZero": -0.0 differs from 0).
+        self.tolerance: Dict[str, Tuple[float, float, bool]] = {}
         for name, t in (raw.get("tolerance") or {}).items():
             if isinstance(t, (int, float)) and not isinstance(t, bool):
                 t = {"abs": t}
             if not isinstance(t, dict) or not set(t) <= {"abs", "rel"} or any(
                     isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in t.values()):
                 raise DomainError(f'tolerance for {name!r} must be a number or {{"abs": a, "rel": r}}, got {t!r}')
-            self.tolerance[name] = (float(t.get("abs", 0.0)), float(t.get("rel", 0.0)))
+            self.tolerance[name] = (float(t.get("abs", 0.0)), float(t.get("rel", 0.0)), False)
+        signed = raw.get("signedZero", [])
+        if not isinstance(signed, list) or not all(isinstance(n, str) for n in signed):
+            raise DomainError(f'"signedZero" must be a list of output field names, got {signed!r}')
+        for name in signed:
+            abs_tol, rel_tol, _ = self.tolerance.get(name, (0.0, 0.0, False))
+            self.tolerance[name] = (abs_tol, rel_tol, True)
         # The field holding a sequence of operations, if any: a precondition
         # can name a step of it that is not allowed, and smh drops that step.
         self.steps: Optional[str] = raw.get("steps")

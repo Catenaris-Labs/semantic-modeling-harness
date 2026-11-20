@@ -29,7 +29,7 @@ subDir = "lean"
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
 | `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--jobs N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`, `--jobs`) | Mutation testing; see below. |
-| `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
+| `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. `check` exits 1 on changed spans; spans that only moved are reported as MOVED (exit 0). `pin` follows moved spans and refuses to re-pin changed ones without `--force`. |
 
 Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
 Runs of 500+ cases are split among up to `--jobs N` copies of the subject
@@ -69,7 +69,7 @@ and are split like a shell command line (no pipes or redirection).
 | `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound |
 | `{"optional": T}` | `null` or a T |
 | `{"list": {"of": T, "minLen": a, "maxLen": b}}` | lists of T; no `maxLen` means unbounded |
-| `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b}}` | strings; finite only with both `alphabet` and `maxLen` |
+| `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b}}` | strings; finite only with both `alphabet` and `maxLen`. Random strings sometimes take a buffer-boundary length (255–257, 1023–1024, 4095–4097, 65535–65536) when `maxLen` allows. `"surrogates": true` adds lone U+D800 and U+DFFF |
 
 Strings without `alphabet` are random only: letters, digits, and 15% boundary
 characters (space, newline, tab, NUL, `"`, `\`, `é`, `e`+combining accent,
@@ -324,7 +324,8 @@ JSON for Lean types:
   not `Float`: Lean's own `ToJson Float` rounds (0.30000000000000004 → 0.3,
   5e-324 → 0). `Smh.F64` is exact for every double except the sign of zero:
   Lean's JSON numbers have no -0, so an input -0.0 reads as 0.0 and an output
-  -0.0 is written as 0. When the sign of zero matters, send a double as
+  -0.0 is written as 0. Outputs compare -0.0 equal to 0 unless the field is
+  in the domain's `"signedZero"` list. When the sign of zero matters, send a double as
   `{"neg": {"bool": true}, "mag": {"float": {"min": 0}}}` and rebuild it with
   `copysign` in the probes. NaN and ±∞ are the strings above.
 - A model whose specified answer is a failure: `Smh.serveExcept f` with
@@ -548,6 +549,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
   (edit it with a JSON tool afterwards, not with `sed`). It prints the first
   and last line of each span: check them, an off-by-one span pins silently
   otherwise.
+- After the code changes: `smh trace check`. MOVED spans only shifted (run
+  `pin` to record the new lines). For each DRIFT span, re-read the code
+  against the model's rules, fix the model or the span's `lines`, rerun the
+  check, and only then `smh trace pin --force`.
 - Code with no source on disk (built-ins, compiled dependencies): pin a
   snapshot (`fn.toString()` in JavaScript, `inspect.getsource(fn)` in Python)
   or a version string, and say that changes elsewhere will not be detected.

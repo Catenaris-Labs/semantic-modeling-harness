@@ -17,8 +17,9 @@ def view(answer: Dict[str, Any], observe: List[str]) -> Any:
     return {name: out[name] for name in observe if name in out}
 
 
-# Absolute and relative tolerance for comparing numbers in one observed field.
-Tolerance = Tuple[float, float]
+# How numbers compare in one observed field: absolute and relative tolerance,
+# and whether -0.0 differs from 0.
+Tolerance = Tuple[float, float, bool]
 
 # Non-finite doubles as JSON strings (see domain.SPECIAL_FLOATS): Lean writes
 # NaN as "NaN", Python's json writes it as a NaN token; both mean the same.
@@ -40,8 +41,9 @@ def same(a: Any, b: Any, tol: Optional[Tolerance] = None) -> bool:
     different values, and an implementation that answers 1 where the semantic
     model answers true does not agree with it. Numbers still compare by value, so
     1 and 1.0 are the same (JavaScript cannot tell them apart); with `tol`
-    (absolute, relative) they need only be that close. Two NaNs agree, and a
-    non-finite double agrees with its string form ("NaN", "Infinity").
+    (absolute, relative, signed zero) they need only be that close, and with
+    signed zero -0.0 differs from 0 and 0.0. Two NaNs agree, and a non-finite
+    double agrees with its string form ("NaN", "Infinity").
     """
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
@@ -49,9 +51,11 @@ def same(a: Any, b: Any, tol: Optional[Tolerance] = None) -> bool:
     if na is not None or nb is not None:
         return na == nb
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        if tol is not None:
-            return math.isclose(a, b, abs_tol=tol[0], rel_tol=tol[1])
-        return a == b
+        if tol is None:
+            return a == b
+        if tol[2] and a == 0 and b == 0:
+            return math.copysign(1.0, a) == math.copysign(1.0, b)
+        return math.isclose(a, b, abs_tol=tol[0], rel_tol=tol[1])
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(same(a[k], b[k], tol) for k in a)
     if isinstance(a, list) and isinstance(b, list):

@@ -92,6 +92,8 @@ language is a stepping stone, later checked against the Lean one. → G: Lean mo
 ### 6. Trace the model to its sources
 Write `trace.json` (model definition → file and line span, or document and
 version), run `smh trace pin`, and check the first and last lines it prints.
+When the code changes, `smh trace check` names the spans to re-read; re-pin a
+changed span (`--force`) only after the model matches it again.
 For code without source on disk, pin a snapshot or version and say what will
 not be detected. → G: Tracing
 

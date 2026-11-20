@@ -93,6 +93,18 @@ class DomainTest(unittest.TestCase):
         self.assertIn({"n": 3, "xs": ["b", "b", "a"]}, candidates)
         self.assertIn({"n": 1000, "xs": ["b"]}, candidates)
 
+    def test_long_strings_and_surrogates(self):
+        d = Domain({"fields": {"s": {"string": {}}}})
+        lengths = {len(c["input"]["s"]) for c in d.sample(1000, seed=1)}
+        self.assertTrue(lengths & {255, 256, 257, 1023, 1024, 4095, 4096, 4097, 65535, 65536})
+        bounded = Domain({"fields": {"s": {"string": {"maxLen": 300}}}})
+        self.assertTrue(all(len(c["input"]["s"]) <= 300 for c in bounded.sample(1000, seed=1)))
+        self.assertFalse(any("\ud800" in c["input"]["s"] for c in d.sample(1000, seed=1)))
+        withs = Domain({"fields": {"s": {"string": {"surrogates": True}}}})
+        self.assertTrue(any("\ud800" in c["input"]["s"] for c in withs.sample(1000, seed=1)))
+        alpha = Domain({"fields": {"s": {"string": {"alphabet": "a", "maxLen": 1, "surrogates": True}}}})
+        self.assertEqual([c["input"]["s"] for c in alpha.cases()], ["", "a", "\ud800", "\udfff"])
+
     def test_count_prints_infinite(self):
         result = smh("count", "examples/approvals/domain.json")
         self.assertEqual(result.stdout.strip(), "infinite")

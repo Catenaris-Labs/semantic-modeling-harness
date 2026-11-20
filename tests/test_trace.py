@@ -33,6 +33,46 @@ class TraceTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("DRIFT", result.stdout)
 
+    def test_moved_spans_and_changed_spans_on_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "code.txt")
+            trace = os.path.join(tmp, "trace.json")
+
+            def write(text):
+                with open(src, "w", encoding="utf-8") as f:
+                    f.write(text)
+
+            def lines():
+                with open(trace, encoding="utf-8") as f:
+                    return json.load(f)[0]["source"]["lines"]
+
+            write("a\nstart\nend\nz\n")
+            with open(trace, "w", encoding="utf-8") as f:
+                json.dump([{"semantics": "m", "source": {"path": "code.txt", "lines": [2, 3]}}], f)
+            self.assertEqual(smh("trace", "pin", trace, "--root", tmp).returncode, 0)
+
+            write("new 1\nnew 2\na\nstart\nend\nz\n")      # two lines inserted above: moved, not changed
+            result = smh("trace", "check", trace, "--root", tmp)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("MOVED", result.stdout)
+            self.assertIn("lines 2-3 moved unchanged to 4-5", result.stdout)
+            result = smh("trace", "pin", trace, "--root", tmp)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("moved   m  code.txt:4-5 (was 2-3)", result.stdout)
+            self.assertEqual(lines(), [4, 5])
+
+            write("new 1\nnew 2\na\nstart\nEND\nz\n")      # changed: pin refuses without --force
+            with open(trace, encoding="utf-8") as f:
+                before = f.read()
+            result = smh("trace", "pin", trace, "--root", tmp)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("CHANGED m", result.stdout)
+            self.assertIn("not pinned: 1 span(s) changed", result.stdout)
+            with open(trace, encoding="utf-8") as f:
+                self.assertEqual(f.read(), before)        # nothing written
+            self.assertEqual(smh("trace", "pin", trace, "--root", tmp, "--force").returncode, 0)
+            self.assertEqual(smh("trace", "check", trace, "--root", tmp).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

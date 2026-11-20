@@ -53,6 +53,7 @@ Outputs are compared as JSON values, without any one language's loose equality:
 - `true` differs from `1`, `false` from `0`.
 - Numbers compare by value: `1` equals `1.0`; two `NaN`s are equal; a non-finite double equals its string form (`"NaN"`, `"Infinity"`, `"-Infinity"`).
 - The domain file can give a field a tolerance: `"tolerance": {"variance": {"rel": 1e-9, "abs": 1e-12}}` (a single number is an absolute tolerance). Numbers in that field, also inside its lists and objects, need only be that close.
+- `-0.0` equals `0` unless the field is listed in the domain's `"signedZero": ["field"]`; then the sign of zero counts, at any depth of the field.
 - A missing `observe` field differs from one written as `null`.
 
 ## Comparing errors
@@ -139,7 +140,7 @@ Each field of `domain.json` is an object with one key:
 | `{"int": [0, 3]}` | integers 0 to 3 inclusive; `null` for no bound |
 | `{"optional": T}` | `null`, or any value of T |
 | `{"list": {"of": T, "maxLen": 2}}` | lists of values of T; `minLen` optional; no `maxLen` means unbounded length |
-| `{"string": {"alphabet": "ab", "maxLen": 3}}` | strings; `minLen` optional. Without `alphabet`, common characters plus boundary characters; without `maxLen`, unbounded length |
+| `{"string": {"alphabet": "ab", "maxLen": 3}}` | strings; `minLen` optional. Without `alphabet`, common characters plus boundary characters; without `maxLen`, unbounded length. `"surrogates": true` adds the lone UTF-16 surrogates U+D800 and U+DFFF (JSON carries them as `"\ud800"`; Python cannot write them as UTF-8, JavaScript can hold them, Lean and Rust strings cannot) |
 | `{"float": {"min": a, "max": b, "special": false, "edges": [1e21]}}` | doubles, random only (infinite), mixed with boundary values: ±0, subnormals, the largest double, 2^53, 0.1, ..., and the values listed in `edges`. For `min` and `max`, -0.0 counts as below 0.0, so `"min": 0` leaves it out. With `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (JSON has no such values; Python's `float()`, JavaScript's `Number()` and Lean read them) |
 | `{"record": {"x": T1, "y": T2}}` | every combination of the fields' values |
 | `{"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}` | JSON objects with distinct keys; K must be a `string` type or an `enum` of strings. Finite when K, V and `maxLen` are; shrinks by dropping entries and shrinking values |
@@ -148,7 +149,7 @@ Each field of `domain.json` is an object with one key:
 
 **Finite domains**: every field has finitely many values (a `string` needs both `alphabet` and `maxLen`). They can be enumerated in full, and case n is always the same input. `smh count` gives the number.
 
-**Infinite domains**: one unbounded field makes the whole domain infinite. So does a size beyond 10^100, as deep recursive types reach. `smh count` prints `infinite`, and `check` generates random cases from a seed (1000 by default), numbered 0 to N-1 and all distinct (a repeat is drawn again). Strings and lists grow from short to long, up to about 30. Random values are mixed with boundary values:
+**Infinite domains**: one unbounded field makes the whole domain infinite. So does a size beyond 10^100, as deep recursive types reach. `smh count` prints `infinite`, and `check` generates random cases from a seed (1000 by default), numbered 0 to N-1 and all distinct (a repeat is drawn again). Strings and lists grow from short to long, up to about 30; now and then a string takes one of the lengths where buffers often end (255–257, 1023–1024, 4095–4097, 65535–65536), when its bounds allow. Random values are mixed with boundary values:
 
 - integers: 0, ±1, ±2, and 2^7, 2^8, 2^15, 2^16, 2^31, 2^32, 2^53, 2^63, 2^64 and their neighbors, where in range;
 - characters: space, newline, tab, NUL, double quote, backslash, `é`, `e` with a combining accent, a zero-width space, `中`, `😀`.
