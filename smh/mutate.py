@@ -450,11 +450,29 @@ def syntax_error(path: str, text: str) -> Optional[str]:
     return None
 
 
+# Compiles a JavaScript or TypeScript file (types stripped) as a script, or
+# as an ES module when it has import/export, without running it.
+_JS_BYTECODE = r"""
+const vm = require("vm"), fs = require("fs");
+const file = process.argv[1];
+let src = fs.readFileSync(file, "utf8");
+if (/\.[mc]?ts$/.test(file)) src = require("node:module").stripTypeScriptTypes(src);
+try { new vm.Script(src, { filename: "x.js" }); }
+catch (e) {
+  if (!(e instanceof SyntaxError)) throw e;
+  new vm.SourceTextModule(src, { identifier: "x.mjs" });
+}
+"""
+_ADDRESS = re.compile(r"0x[0-9a-f]+")
+_SOURCE_POSITION = re.compile(r"^\s*\d+\s+[SE]>\s*")
+
+
 def compiled_form(path: str, text: str) -> Optional[bytes]:
     """What the code compiles to, for spotting mutants that cannot change behavior.
 
-    Python: the marshalled code object. C/C++: optimized assembly, when a
-    compiler is installed (the file must already hold `text`). Otherwise None.
+    Python: the marshalled code object. JavaScript and TypeScript: V8
+    bytecode. C/C++ and Rust: optimized assembly, when a compiler is
+    installed. The file must already hold `text`. Otherwise None.
     """
     ext = os.path.splitext(path)[1].lower()
     if ext == ".py":
@@ -470,6 +488,16 @@ def compiled_form(path: str, text: str) -> Optional[bytes]:
         proc = subprocess.run([compiler, "-S", "-O2", "-w", "-o", "-", os.path.basename(path)],
                               capture_output=True, cwd=os.path.dirname(os.path.abspath(path)))
         return proc.stdout if proc.returncode == 0 else None
+    if ext in _JS | _TS and shutil.which("node"):
+        # V8 bytecode of every function, compiled eagerly without running the
+        # file. The dump also holds Node's own functions, which compile the
+        # same way every run; addresses and source positions are dropped.
+        proc = subprocess.run(["node", "--no-warnings", "--experimental-vm-modules", "--no-lazy",
+                               "--print-bytecode", "-e", _JS_BYTECODE, path], capture_output=True, text=True)
+        if proc.returncode != 0:
+            return None
+        lines = (_SOURCE_POSITION.sub("", _ADDRESS.sub("", line)).strip() for line in proc.stdout.splitlines())
+        return "\n".join(lines).encode("utf-8")
     if ext in _RS and shutil.which("rustc"):
         # A file that compiles on its own as a library (no `crate::` paths or
         # dependencies); other Rust files get no equivalence check. One codegen
@@ -507,7 +535,7 @@ _CRASH = {".py": "raise SystemExit(97)", ".js": "process.exit(97);", ".mjs": "pr
           ".cjs": "process.exit(97);", ".ts": "process.exit(97);", ".mts": "process.exit(97);",
           ".cts": "process.exit(97);", ".c": "__builtin_trap();",
           ".cc": "__builtin_trap();", ".cpp": "__builtin_trap();", ".cxx": "__builtin_trap();",
-          ".java": "System.exit(97);", ".go": 'panic("smh: reached")', ".rs": "std::process::exit(97);"}
+          ".java": "System.exit(97);", ".go": 'panic("smh: reached")', ".rs": "{ extern crate std; std::process::exit(97); }"}  # also in #![no_std] crates
 _CONTINUES = ("elif", "else", "except", "finally", "case", "default", "}", "catch")
 
 
@@ -754,7 +782,8 @@ def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict
         if not conditional and all(forms[p] is not None and forms[p] == original_forms[p] for p in cand.texts):
             return {**record, "status": "equivalent", "detail": "compiles to the same code as the original"}
         # The change is still applied here, so its killing input can be shrunk.
-        outcome = check(False, cand.patch)
+        # Hand-written bugs are few: when one crashes a subject, find the input.
+        outcome = check(cand.patch, cand.patch)
     finally:
         for p in cand.texts:
             guards[p].write(guards[p].original)
@@ -779,8 +808,11 @@ def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
         return {"reached": None, "detail": "unknown: no crash statement for this language or line"}
     try:
         guard.write(probe)
-        if syntax_error(guard.path, probe) or (build is not None and build() is not None):
+        if syntax_error(guard.path, probe):
             return {"reached": None, "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
+        failed = build() if build is not None else None
+        if failed is not None:
+            return {"reached": None, "detail": f"unknown: the code does not build with a crash inserted here ({failed})"}
         outcome = check(True, False)
     finally:
         guard.write(guard.original)

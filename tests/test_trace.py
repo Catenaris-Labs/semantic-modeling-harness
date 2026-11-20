@@ -78,9 +78,9 @@ class TraceTest(unittest.TestCase):
             write("x\nnew 1\nnew 2\na\nstart\n  }\nmore\nEND\nz\n")
             result = smh("trace", "check", trace, "--root", tmp)
             self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn("lines 4-5 changed; its first and last lines are now at 5-8", result.stdout)
+            self.assertIn("lines 4-5 changed; the pinned text's first and last lines are now at 5-8", result.stdout)
             result = smh("trace", "pin", trace, "--root", tmp)
-            self.assertIn("(its first and last lines are now at 5-8)", result.stdout)
+            self.assertIn("(the pinned text is now at lines 5-8)", result.stdout)
 
 
 if __name__ == "__main__":

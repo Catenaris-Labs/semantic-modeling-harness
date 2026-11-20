@@ -156,7 +156,7 @@ python3 -m smh check examples/preview/smh.buggy.json
 ```
 MISMATCH  javascript-utf16: 28 of 1000 cases differ from the semantic model
   input          {"text": "😀", "limit": 1}
-                 (shrunk from case 38; the original is in --report)
+                 (shrunk from case 38; --report keeps the original)
   semantics      {"preview": "😀"}
   implementation {"preview": "\ud83d\u2026"}
 ```
@@ -183,7 +183,7 @@ python3 -m smh check examples/approvals/smh.buggy.json
 ```
 MISMATCH  counting: 181 of 1000 cases differ from the semantic model
   input          {"steps": [{"op": "grant", "tool": "read"}, {"op": "grant", "tool": "read"}, {"op": "revoke", "tool": "read"}, {"op": "call", "tool": "read"}]}
-                 (shrunk from case 110; the original is in --report)
+                 (shrunk from case 110; --report keeps the original)
   semantics      {"steps": [{}, {}, {}, {"runs": false}]}
   implementation {"steps": [{}, {}, {}, {"runs": true}]}
   differs at     steps[3].runs
@@ -216,7 +216,7 @@ python3 -m smh check examples/ringbuffer/smh.buggy.json
 precondition: kept 1000 of 1119 inputs; 865 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
 MISMATCH  buggy: 707 of 1000 cases differ from the semantic model
   input          {"steps": [{"push": {"x": 0}}, "pop", {"push": {"x": 0}}, "pop"]}
-                 (shrunk from case 74; the original is in --report)
+                 (shrunk from case 74; --report keeps the original)
   semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
   implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
   differs at     steps[3].value
@@ -345,8 +345,8 @@ mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
 | killed | 检查报告了不一致或拒绝 | 算发现 |
 | crashed、timeout | 被测对象在它上面崩溃或卡住 | 算发现 |
 | survived | 检查照样通过 | 算漏掉 |
-| invalid | 无法解析或构建（Python 直接编译，JavaScript 用 `node --check`，C 用 `cc -fsyntax-only`；其他语言用 `--build CMD`） | 不计入 |
-| equivalent | 编译结果和原来完全相同（Python 字节码、C 的 `-O2` 汇编），不可能改变行为 | 不计入 |
+| invalid | 无法解析或构建（Python 直接编译，JavaScript 用 `node --check`，TypeScript 用 Node 的去类型功能，C 用 `cc -fsyntax-only`；Rust 和其他语言用 `--build CMD`） | 不计入 |
+| equivalent | 编译结果和原来完全相同（Python 或 V8 字节码，C 或 Rust 的 `-O2` 汇编），不可能改变行为。字节码只会抹掉编译器本来就丢弃的东西，比如 `return` 之后的代码；多余的边界判断仍要由人或 agent 说明理由 | 不计入 |
 
 **为什么存活。** 对每个存活的变异体，`smh mutate` 会在它所在的行插入一句崩溃语句，再跑一次检查。检查仍然通过，说明没有任何用例执行到这一行，问题在输入空间。检查失败，说明有用例执行到了这一行，但没有一个用例让变化显现出来：可能输入空间仍缺少合适的取值，`observe` 漏了字段，判定器太宽，或者它是编译器看不出来的等价变异体。C 版关卡里 `i <= guard_count` 存活，诊断是“执行到了”：它多读了数组后面的一个元素，碰巧是 `false`，而比较输出看不到内存错误。
 
@@ -417,9 +417,9 @@ MIT，见 [LICENSE](LICENSE)。
 python3 -m unittest discover -s tests
 ```
 
-需要 `node`、C 编译器、`patch` 或 Lean 的测试，在对应工具缺失时会自动跳过。设置 `SMH_CI=1` 后，缺少工具会直接报错，而不是跳过（`SMH_CI_SKIP=lake` 可以豁免 Lean）。
+需要 `node`、C 编译器、`patch`、`cargo` 或 Lean 的测试，在对应工具缺失时会自动跳过（`cargo` 也会在 `~/.cargo/bin` 里找）。设置 `SMH_CI=1` 后，缺少工具会直接报错，而不是跳过（`SMH_CI_SKIP=lake,cargo` 可以豁免 Lean 和 Rust）。
 
 CI（`.github/workflows/ci.yml`）在每次推送到 `main` 和每个 pull request 时运行：
 
-- 在 Linux 上用 Python 3.12、3.14，在 macOS 上用 3.12，并在 `python:3.9` 容器里用最低支持的 3.9 跑测试，要求必须有 Node 和 C 编译器；然后按包安装一次，并跑一个示例检查；
+- 在 Linux 上用 Python 3.12、3.14，在 macOS 上用 3.12，并在 `python:3.9` 容器里用最低支持的 3.9 跑测试，要求必须有 Node、C 编译器和 Rust（容器里除外）；然后按包安装一次，并跑一个示例检查；
 - 一个 Lean 任务：按 `lean/lean-toolchain` 安装工具链，构建库和所有示例的模型，只要有证明留着 `sorry` 就失败，最后跑 Lean 相关测试。

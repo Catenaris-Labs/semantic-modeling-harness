@@ -185,6 +185,22 @@ class IntEdgesTest(unittest.TestCase):
                 Domain({"fields": {"n": {"int": bad}}})
 
 
+class DigitSpreadTest(unittest.TestCase):
+    def test_every_digit_count_is_drawn(self):
+        d = Domain({"fields": {"n": {"int": {"min": -2 ** 127, "max": 2 ** 127 - 1, "spread": "digits"}}}})
+        self.assertIsNone(d.size())                       # random-only
+        values = [c["input"]["n"] for c in d.sample(4000, seed=1)]
+        self.assertTrue(all(-2 ** 127 <= v < 2 ** 127 for v in values))
+        self.assertEqual({len(str(abs(v))) for v in values}, set(range(1, 40)))
+        self.assertTrue(any(v < 0 for v in values) and any(v > 0 for v in values))
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"n": {"int": {"min": 0, "max": 9, "spread": "log"}}}})
+
+    def test_shrunk_note_without_a_report(self):
+        result = smh("check", "examples/preview/smh.buggy.json", "--show", "1")
+        self.assertIn("--report keeps the original)", result.stdout)
+
+
 class UnicodeLinesTest(unittest.TestCase):
     def test_line_separators_inside_strings(self):
         # U+2028 and U+0085 are line breaks for str.splitlines() and readline, not for the protocol.

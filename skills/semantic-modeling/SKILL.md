@@ -60,7 +60,9 @@ docs, tests and standards **before** the code, and write numbered rules (R1,
 R2, ...). Then read the code for missed inputs and edge cases. (When you must
 touch the code earlier, say to copy it for a probe, search for just the lines
 you need rather than reading it.) Ask the user about ambiguous rules; mark
-rules written from memory when docs are not available. → G: Rules
+rules written from memory when docs are not available. Keep the rules in one
+file next to the model (`RULES.md`, or the model's doc comment) with their
+sources, and trace it like code. → G: Rules
 
 ### 2. Describe the input domain (`domain.json`)
 Every input the behavior depends on is a field, including the answers of

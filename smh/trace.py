@@ -128,7 +128,7 @@ def pin(path: str, root: str, force: bool = False) -> List[Dict[str, Any]]:
         if status == "changed" and not span:
             # The lines are past the end of the file now: report it with a
             # suggestion; with --force there is nothing sensible to pin.
-            hint = f"; its first and last lines are now at {guess[0]}-{guess[1]}" if guess else ""
+            hint = f"; the pinned text is now at lines {guess[0]}-{guess[1]}" if guess else ""
             if force:
                 raise ValueError(f'{source["path"]}: lines {source["lines"][0]}-{source["lines"][1]} are outside '
                                  f"the file{hint}; fix the span's lines first")
@@ -184,6 +184,6 @@ def check(path: str, root: str) -> List[Dict[str, Any]]:
             reason = error if current is None else f"lines {start}-{end} changed"
             guess = _find_span(root, source)
             if guess is not None and list(guess) != [start, end]:
-                reason += f"; its first and last lines are now at {guess[0]}-{guess[1]}"
+                reason += f"; the pinned text's first and last lines are now at {guess[0]}-{guess[1]}"
             drifted.append({"semantics": name, "path": source["path"], "reason": reason})
     return drifted

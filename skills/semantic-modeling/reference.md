@@ -77,7 +77,7 @@ and are split like a shell command line (no pipes or redirection).
 |---|---|
 | `{"bool": true}` | `false`, `true` |
 | `{"enum": [v, ...]}` | the listed JSON values |
-| `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound. `{"int": {"min": lo, "max": hi, "edges": [3652059]}}` adds your own boundary values (with their neighbors) to random cases |
+| `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound. `{"int": {"min": lo, "max": hi, "edges": [3652059]}}` adds your own boundary values (with their neighbors) to random cases; `"spread": "digits"` draws random values evenly by digit count (a u128 is otherwise almost always 38–39 digits) and makes the field random-only |
 | `{"optional": T}` | `null` or a T |
 | `{"list": {"of": T, "minLen": a, "maxLen": b}}` | lists of T; no `maxLen` means unbounded |
 | `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b}}` | strings; finite only with both `alphabet` and `maxLen`. Random strings sometimes take a buffer-boundary length (255–257, 1023–1024, 4095–4097, 65535–65536) when `maxLen` allows. `"surrogates": true` adds lone U+D800 and U+DFFF |
@@ -154,7 +154,12 @@ check on each. The check must pass on the unchanged code first.
   `invalid` (does not parse/build: Python compiled in process, JavaScript
   `node --check`, TypeScript with Node's type stripper, C/C++
   `cc -fsyntax-only`, or `--build CMD` exiting non-zero) and `equivalent`
-  (same Python bytecode, or the same optimized C or Rust assembly). The
+  (the compiler produces the same code: Python bytecode, V8 bytecode for
+  JavaScript and TypeScript, optimized assembly for C and Rust). Bytecode
+  only drops what the compiler discards (spacing, code after a `return`);
+  optimized assembly also catches some real equivalents. A redundant guard
+  (`< 0` vs `<= 0` where 0 gives the same result anyway) compiles
+  differently in every language: classify those survivors yourself. The
   score is detected / (killed + crashed + timeout + fixes-known + survived).
   `fixes-known` (with `--baseline`): no new failure, but known differences
   no longer occur; the detail says how many and `example` shows one. Such a
@@ -340,14 +345,18 @@ struct Case { id: i64, input: Input }
 struct Input { a: u32, b: String }
 
 fn main() {
+    std::panic::set_hook(Box::new(|_| {}));           // keep stderr quiet
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         if line.trim().is_empty() { continue; }
         let case: Case = serde_json::from_str(&line).unwrap();
-        let answer = match mycrate::thing(case.input.a, &case.input.b) {   // the real code
-            Ok(result) => serde_json::json!({"id": case.id, "output": {"result": result}}),
-            Err(e) => serde_json::json!({"id": case.id, "error": format!("{:?}", e)}),
+        let i = case.input;
+        // A panic the specification allows is an answer, not a crash.
+        let answer = match std::panic::catch_unwind(|| mycrate::thing(i.a, &i.b)) {   // the real code
+            Ok(Ok(result)) => serde_json::json!({"id": case.id, "output": {"result": result}}),
+            Ok(Err(e)) => serde_json::json!({"id": case.id, "error": format!("{:?}", e)}),
+            Err(_) => serde_json::json!({"id": case.id, "error": "panic"}),
         };
         writeln!(out, "{}", answer).unwrap();
     }
@@ -355,9 +364,22 @@ fn main() {
 ```
 
 Build it (`cargo build --release`) and use the binary as the command
-(`"impl_rust/target/release/probe"`). A panic ends the process: smh then
-names the input that crashes it. To report a panic as an `error` instead,
-wrap the call in `std::panic::catch_unwind`.
+(`"impl_rust/target/release/probe"`). Leave `catch_unwind` out when a panic
+is a bug: the process then ends, and smh names the input that crashes it.
+
+- **Integers beyond 64 bits.** smh and Lean's `Int` carry any size exactly,
+  but serde_json reads `i128`/`u128` only into typed fields: not through
+  `serde_json::Value`, and not inside internally tagged enums, which buffer
+  values as `Value`. Use a typed struct per case, or an externally tagged
+  union (`"encoding": "external"`, `#[derive(Deserialize)] enum`).
+- **When the probe's own dependencies use the crate under test** (serde_json
+  depends on itoa): a `path` dependency on your copy makes cargo build two
+  crates of that name, so mutants do not reach the probe's JSON code. Check
+  `cargo tree` for it; if both resolve to one crate, a mutant could break
+  the JSON itself and look like a crash of the code under test.
+- In `#![no_std]` crates smh still inserts its reach probe
+  (`{ extern crate std; std::process::exit(97); }`), as long as the build
+  has std.
 
 ## Lean templates
 
@@ -498,6 +520,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
   them as less certain in the report. Docstrings and comments in the code
   are documentation too: read them before the code itself, cite them, and
   note that they are the authors' own claims, not an outside specification.
+- Thin docs (a README example and a few doc comments) leave rules resting on
+  common conventions: decimal notation, Array semantics, ISO 8601. Name the
+  convention as the source of each such rule, so a reader can tell it from
+  what the authors promised.
 - For a small function the model may end up shaped like the code anyway. That
   is acceptable when the rules came from the docs; the defense is then typed
   intermediate forms and theorems that state the rules independently of how
@@ -543,7 +569,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
   with `{"ref": ..., "maxDepth": n}`: exhaustive to that depth, and without
   `maxDepth` random and deeper as cases grow. Integers sent to JavaScript lose
   precision above 2^53 (`JSON.parse` reads doubles): bound such fields to
-  ±9007199254740991 unless that precision is what you are checking.
+  ±9007199254740991 unless that precision is what you are checking. For
+  wide ranges, uniform values are nearly all as long as the bound: use
+  `"spread": "digits"` and `edges` at the type's limits, then check with
+  `smh enumerate` that every length you care about occurs.
 - **Check the distribution.** Run `smh enumerate domain.json --sample 1000` and
   count how often the patterns your rules are about occur (a `..` that cancels
   a name, a pop after a wrap-around). If only a few percent, bias the alphabet,
@@ -592,6 +621,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
 
 ## G: Several implementations
 
+- One implementation may expose more than the others (a constant like
+  itoa's `MAX_STR_LEN`, an extra method): put the shared fields in the main
+  config's `observe`, and check the extra ones for that implementation alone
+  with `--only NAME --observe shared,extra` (on `check` and `mutate`).
 - Ports, reimplementations, versions: check all against one model first. Show
   for each difference how many cases differ and the smallest examples, even
   when each implementation documents its own behavior.
@@ -621,7 +654,8 @@ The workflow in `SKILL.md` points here as "→ G: section".
   `Rat.ceil`).
 - Concrete examples in theorems (`toOrdinal 1 1 1 = 1`, a date's weekday, a
   rounding) usually need `decide +kernel`: plain `decide` and `rfl` get stuck
-  on ordinary `Int`, `List` and `Rat` computations, not only on doubles.
+  on ordinary `Int`, `List` and `Rat` computations, not only on doubles. A
+  long tuple may have no `Decidable` equality instance; compare `List`s.
 - Several correct answers, or a spec saying what an answer must satisfy: write
   a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
   `Smh.serveJudge` for reasons. Unique answers go in `observe` against

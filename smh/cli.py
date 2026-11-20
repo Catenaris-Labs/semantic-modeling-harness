@@ -78,11 +78,12 @@ def _show(label: str, value: Any) -> None:
     print(f"  {label:<15}{text}")
 
 
-def _show_failure(f: Dict[str, Any], fields: List[str]) -> None:
+def _show_failure(f: Dict[str, Any], fields: List[str], reported: bool = True) -> None:
     shown = f.get("shrunk", f)
     _show("input", shown["input"])
     if "shrunk" in f:
-        _show("", f"(shrunk from case {f['id']}; the original is in --report)")
+        where = "the original is in the report" if reported else "--report keeps the original"
+        _show("", f"(shrunk from case {f['id']}; {where})")
     for field in fields:
         _show(field, shown[field])
     at = shown.get("at")
@@ -91,7 +92,7 @@ def _show_failure(f: Dict[str, Any], fields: List[str]) -> None:
 
 
 def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str], show: int,
-                    count: Optional[int] = None) -> None:
+                    count: Optional[int] = None, reported: bool = True) -> None:
     print(title)
     # Several failures often shrink to the same input; print it once.
     printed: set = set()
@@ -101,7 +102,7 @@ def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str
         key = json.dumps(f.get("shrunk", f)["input"], sort_keys=True)
         if key not in printed:
             printed.add(key)
-            _show_failure(f, fields)
+            _show_failure(f, fields, reported)
     count = len(failures) if count is None else count
     if count > len(printed):
         kept = "" if count == len(failures) else f"; the report keeps the first {len(failures)}"
@@ -190,6 +191,16 @@ def _setup(args: argparse.Namespace) -> _Setup:
                   semantics_cmd=semantics_cmd, judge_cmd=judge_cmd, pre_cmd=pre_cmd, pre_stats=pre_stats,
                   batches=case_batches, scope=scope, batch=batch, timeout=timeout,
                   checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout, pre))
+
+
+def _build_error(proc: "subprocess.CompletedProcess[str]") -> str:
+    """The line of a failed build that says why: the first `error` line
+    (compilers print progress and lock waits before it), else the last line."""
+    lines = [line.strip() for line in (proc.stderr or proc.stdout or "").splitlines() if line.strip()]
+    for line in lines:
+        if line.lower().startswith("error"):
+            return line
+    return lines[-1] if lines else f"exit {proc.returncode}"
 
 
 def _warn_missing_baseline(baseline: "baseline_mod.Baseline", names: List[str]) -> None:
@@ -311,10 +322,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         report["results"][name] = res
         if mismatches:
             _print_failures(f"MISMATCH  {name}: {res['mismatchCount']} of {total} cases differ from {reference}",
-                            mismatches, ["semantics", "implementation"], args.show, res["mismatchCount"])
+                            mismatches, ["semantics", "implementation"], args.show, res["mismatchCount"],
+                            bool(args.report))
         if rejected:
             _print_failures(f"REJECTED  {name}: the judge rejects {res['rejectionCount']} of {total} answers",
-                            rejected, ["implementation", "reason"], args.show, res["rejectionCount"])
+                            rejected, ["implementation", "reason"], args.show, res["rejectionCount"],
+                            bool(args.report))
         if mismatches or rejected:
             failed = True
             if res.get("knownCount"):
@@ -396,8 +409,7 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     if args.build:
         proc = subprocess.run(shlex.split(args.build), cwd=st.base, capture_output=True, text=True)
         if proc.returncode != 0:
-            lines = (proc.stderr or proc.stdout).strip().splitlines()
-            raise ValueError(f"--build fails on the unchanged code: {lines[-1] if lines else proc.returncode}")
+            raise ValueError(f"--build fails on the unchanged code: {_build_error(proc)}")
 
     # The check must pass before mutants can say anything about it.
     started = time.monotonic()
@@ -488,8 +500,7 @@ def cmd_mutate(args: argparse.Namespace) -> int:
                 proc = subprocess.run(shlex.split(args.build), cwd=base, capture_output=True, text=True)
                 if proc.returncode == 0:
                     return None
-                lines = (proc.stderr or proc.stdout).strip().splitlines()
-                return "build failed: " + (lines[0] if lines else f"exit {proc.returncode}")
+                return "build failed: " + _build_error(proc)
 
         return mutate_mod.Worker(path, check, build)
 
@@ -602,7 +613,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
             if e["status"] == "moved":
                 where += f' (was {e["from"][0]}-{e["from"][1]})'
             if "suggest" in e:
-                where += f' (its first and last lines are now at {e["suggest"][0]}-{e["suggest"][1]})'
+                where += f' (the pinned text is now at lines {e["suggest"][0]}-{e["suggest"][1]})'
             print(f'{label} {e["semantics"]}  {where}')
             print(f"  first: {first}")
             if e["lines"][1] > e["lines"][0]:

@@ -156,7 +156,7 @@ python3 -m smh check examples/preview/smh.buggy.json
 ```
 MISMATCH  javascript-utf16: 28 of 1000 cases differ from the semantic model
   input          {"text": "😀", "limit": 1}
-                 (shrunk from case 38; the original is in --report)
+                 (shrunk from case 38; --report keeps the original)
   semantics      {"preview": "😀"}
   implementation {"preview": "\ud83d\u2026"}
 ```
@@ -183,7 +183,7 @@ python3 -m smh check examples/approvals/smh.buggy.json
 ```
 MISMATCH  counting: 181 of 1000 cases differ from the semantic model
   input          {"steps": [{"op": "grant", "tool": "read"}, {"op": "grant", "tool": "read"}, {"op": "revoke", "tool": "read"}, {"op": "call", "tool": "read"}]}
-                 (shrunk from case 110; the original is in --report)
+                 (shrunk from case 110; --report keeps the original)
   semantics      {"steps": [{}, {}, {}, {"runs": false}]}
   implementation {"steps": [{}, {}, {}, {"runs": true}]}
   differs at     steps[3].runs
@@ -216,7 +216,7 @@ python3 -m smh check examples/ringbuffer/smh.buggy.json
 precondition: kept 1000 of 1119 inputs; 865 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
 MISMATCH  buggy: 707 of 1000 cases differ from the semantic model
   input          {"steps": [{"push": {"x": 0}}, "pop", {"push": {"x": 0}}, "pop"]}
-                 (shrunk from case 74; the original is in --report)
+                 (shrunk from case 74; --report keeps the original)
   semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
   implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
   differs at     steps[3].value
@@ -345,8 +345,8 @@ The gate's domain has at most two guards, so a bug that ignores the third cannot
 | killed | the check reports mismatches or rejections | detected |
 | crashed, timeout | a subject crashed or hung on it | detected |
 | survived | the check passes | missed |
-| invalid | it does not parse or build (Python is compiled, JavaScript checked with `node --check`, C with `cc -fsyntax-only`; `--build CMD` for anything else) | left out |
-| equivalent | it compiles to the same code as the original (Python bytecode, C assembly at `-O2`), so it cannot change behavior | left out |
+| invalid | it does not parse or build (Python is compiled, JavaScript checked with `node --check`, TypeScript with Node's type stripper, C with `cc -fsyntax-only`; `--build CMD` for Rust and anything else) | left out |
+| equivalent | it compiles to the same code as the original (Python or V8 bytecode, C or Rust assembly at `-O2`), so it cannot change behavior. Bytecode only drops what the compiler discards, such as code after a `return`; redundant guards still need a person's or agent's reason | left out |
 
 **Why a mutant survived.** For each survivor, `smh mutate` inserts a crash at its line and runs the check again. If the check still passes, no case runs that line: the domain is the gap. If it fails, cases do run the line but none shows the change: the domain may still lack the right values, `observe` may miss the field, the judge may be too lenient, or the mutant is equivalent in a way the compiler cannot see. On the C gate, `i <= guard_count` survives as "reached": it reads one element past the array, which happens to be `false`, and output comparison cannot see memory errors.
 
@@ -417,9 +417,9 @@ MIT; see [LICENSE](LICENSE).
 python3 -m unittest discover -s tests
 ```
 
-Tests that need `node`, a C compiler, `patch` or Lean skip themselves when the tool is missing. Set `SMH_CI=1` to make a missing tool an error instead (`SMH_CI_SKIP=lake` exempts Lean).
+Tests that need `node`, a C compiler, `patch`, `cargo` or Lean skip themselves when the tool is missing (`cargo` is also found in `~/.cargo/bin`). Set `SMH_CI=1` to make a missing tool an error instead (`SMH_CI_SKIP=lake,cargo` exempts Lean and Rust).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
 
-- the tests on Python 3.12 and 3.14 on Linux, 3.12 on macOS, and 3.9 (the oldest supported) in the `python:3.9` container, with Node and a C compiler required, then a package install and an example check;
+- the tests on Python 3.12 and 3.14 on Linux, 3.12 on macOS, and 3.9 (the oldest supported) in the `python:3.9` container, with Node, a C compiler and (except in the container) Rust required, then a package install and an example check;
 - a Lean job that installs the toolchain from `lean/lean-toolchain`, builds the library and every example's model, fails if any proof is left as `sorry`, and runs the Lean tests.

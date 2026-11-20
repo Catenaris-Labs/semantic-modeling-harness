@@ -286,6 +286,18 @@ class MutateTest(unittest.TestCase):
         self.assertIn("RuntimeError: boom at import", m["detail"])
         self.assertEqual((data["run"]["jobs"], data["run"]["workers"]), (2, 1))
 
+    def test_a_crashing_bug_names_its_input(self):
+        patch = self.write_patch("crash.diff", "Crashes on two denying guards.",
+                                 "        for denies in self.guards:",
+                                 "        if self.guards == [True, True]:\n            sys.exit(3)\n        for denies in self.guards:")
+        report = os.path.join(self.tmp, "crash.json")
+        result = self.mutate_patches("--patch", patch, "--report", report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(report, encoding="utf-8") as f:
+            (m,) = json.load(f)["mutants"]
+        self.assertEqual(m["status"], "crashed")
+        self.assertEqual(m["example"]["guards"], [True, True])
+
     def test_interrupted_run_is_detected(self):
         with open(self.source + ".smh-mutate-backup", "w", encoding="utf-8") as f:
             f.write(self.original)
@@ -374,6 +386,53 @@ class LanguageTest(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
                 self.assertEqual(syntax_error(path, text) is None, ok, text)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_javascript_and_typescript_equivalence_compares_bytecode(self):
+        from smh.mutate import compiled_form
+        js = "function f(x) {\n  return x + 1\n  x = x * 2\n}\nmodule.exports = { f }\n"
+        variants = {
+            "same": js.replace("x + 1", "x  +  1"),             # spacing only
+            "dead": js.replace("  x = x * 2\n", "  ;\n"),       # a statement after return
+            "other": js.replace("x + 1", "x - 1"),
+        }
+        ts = "export function f(x: number): number {\n  return x < 3 ? 1 : 2\n}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            def form(name, text):
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                return compiled_form(path, text)
+            base = form("a.js", js)
+            self.assertIsNotNone(base)
+            self.assertEqual(form("b.js", variants["same"]), base)
+            self.assertEqual(form("c.js", variants["dead"]), base)
+            self.assertNotEqual(form("d.js", variants["other"]), base)
+            ts_base = form("a.ts", ts)                           # an ES module, types stripped
+            self.assertIsNotNone(ts_base)
+            self.assertEqual(form("b.ts", ts.replace(": number", ":  number")), ts_base)
+            self.assertNotEqual(form("c.ts", ts.replace("x < 3", "x <= 3")), ts_base)
+
+    @unittest.skipUnless(shutil.which("rustc"), "rustc is not installed")
+    def test_rust_reach_probe_builds_in_no_std_crates(self):
+        from smh.mutate import reach_probe
+        src = "#![no_std]\npub fn f(x: u32) -> u32 {\n    if x > 3 {\n        return 1;\n    }\n    x\n}\n"
+        probe = reach_probe("lib.rs", src, 4)
+        self.assertIn("extern crate std", probe)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "lib.rs"), "w", encoding="utf-8") as f:
+                f.write(probe)
+            build = subprocess.run(["rustc", "--edition", "2021", "--crate-type", "lib", "lib.rs"],
+                                   cwd=tmp, capture_output=True, text=True)
+        self.assertEqual(build.returncode, 0, build.stderr)
+
+    def test_build_errors_show_the_error_line(self):
+        from smh.cli import _build_error
+        proc = subprocess.CompletedProcess([], 101, "", "   Compiling proc-macro2 v1.0\nBlocking waiting for file lock\n"
+                                           "error[E0080]: attempt to compute `19_usize - 20_usize`\n --> src/lib.rs:3\n")
+        self.assertEqual(_build_error(proc), "error[E0080]: attempt to compute `19_usize - 20_usize`")
+        self.assertEqual(_build_error(subprocess.CompletedProcess([], 1, "", "make: *** [all] Error 1\n")),
+                         "make: *** [all] Error 1")
 
     @unittest.skipUnless(shutil.which("rustc"), "rustc is not installed")
     def test_rust_equivalence_compares_assembly(self):

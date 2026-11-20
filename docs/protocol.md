@@ -139,7 +139,7 @@ Each field of `domain.json` is an object with one key:
 |---|---|
 | `{"bool": true}` | `false`, `true` |
 | `{"enum": ["a", "b"]}` | the listed values |
-| `{"int": [0, 3]}` | integers 0 to 3 inclusive; `null` for no bound. The form `{"int": {"min": 0, "max": null, "edges": [3652059]}}` also mixes the listed values and their neighbors into random cases |
+| `{"int": [0, 3]}` | integers 0 to 3 inclusive; `null` for no bound. The form `{"int": {"min": 0, "max": null, "edges": [3652059]}}` also mixes the listed values and their neighbors into random cases; `"spread": "digits"` draws random values evenly by digit count, and makes the field random-only |
 | `{"optional": T}` | `null`, or any value of T |
 | `{"list": {"of": T, "maxLen": 2}}` | lists of values of T; `minLen` optional; no `maxLen` means unbounded length |
 | `{"string": {"alphabet": "ab", "maxLen": 3}}` | strings; `minLen` optional. Without `alphabet`, common characters plus boundary characters; without `maxLen`, unbounded length. `"surrogates": true` adds the lone UTF-16 surrogates U+D800 and U+DFFF (JSON carries them as `"\ud800"`; Python cannot write them as UTF-8, JavaScript can hold them, Lean and Rust strings cannot) |

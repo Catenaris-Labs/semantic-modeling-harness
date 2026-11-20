@@ -125,11 +125,19 @@ class Int(Type):
     def __init__(self, arg: Any):
         # [low, high], or {"min": low, "max": high, "edges": [...]}: edges are
         # the caller's own boundary values, drawn with their neighbors.
+        # "spread": "digits" draws random values evenly by number of digits
+        # (as many 3-digit values as 30-digit ones) instead of evenly by value;
+        # the field is then random-only, like a float.
         own: List[Any] = []
+        self.by_digits = False
         if isinstance(arg, dict):
-            if not set(arg) <= {"min", "max", "edges"}:
-                raise DomainError(f'int takes [low, high] or {{"min", "max", "edges"}}, got {arg!r}')
+            if not set(arg) <= {"min", "max", "edges", "spread"}:
+                raise DomainError(f'int takes [low, high] or {{"min", "max", "edges", "spread"}}, got {arg!r}')
             own = arg.get("edges", [])
+            spread = arg.get("spread", "uniform")
+            if spread not in ("uniform", "digits"):
+                raise DomainError(f'int "spread" must be "uniform" or "digits", got {spread!r}')
+            self.by_digits = spread == "digits"
             arg = [arg.get("min"), arg.get("max")]
         if not isinstance(arg, list) or len(arg) != 2:
             raise DomainError(f"int needs [low, high] (either may be null for no bound), got {arg!r}")
@@ -153,13 +161,18 @@ class Int(Type):
         return (self.lo is None or v >= self.lo) and (self.hi is None or v <= self.hi)
 
     def count(self):
-        return None if self.lo is None or self.hi is None else self.hi - self.lo + 1
+        # Spread by digits only shapes random draws, so such a field is random-only.
+        if self.lo is None or self.hi is None or self.by_digits:
+            return None
+        return self.hi - self.lo + 1
 
     def nth(self, index): return self.lo + index
 
     def random(self, rng, size):
         if self.edges and rng.random() < 0.2:
             return rng.choice(self.edges)
+        if self.by_digits and self.lo is not None and self.hi is not None:
+            return self._by_digits(rng)
         if self.lo is not None and self.hi is not None:
             return rng.randint(self.lo, self.hi)
         magnitude = rng.randint(0, max(size, 1)) if rng.random() < 0.8 else rng.randint(0, 2 ** rng.randint(1, 70))
@@ -168,6 +181,15 @@ class Int(Type):
         if self.hi is not None:
             return self.hi - magnitude
         return magnitude if rng.random() < 0.5 else -magnitude
+
+    def _by_digits(self, rng: random.Random) -> int:
+        """A value whose digit count is drawn evenly from those the range holds."""
+        sides = [s for s in (1, -1) if (self.hi >= 0 if s > 0 else self.lo < 0)]
+        sign = rng.choice(sides)
+        lo, hi = (max(self.lo, 0), self.hi) if sign > 0 else (max(-self.hi, 1), -self.lo)
+        k = rng.randint(len(str(lo)), len(str(hi)))
+        a, b = max(lo, 10 ** (k - 1) if k > 1 else 0), min(hi, 10 ** k - 1)
+        return sign * rng.randint(a, b)
 
     def smallest(self):
         if self._inside(0):
