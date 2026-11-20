@@ -105,4 +105,4 @@ jobs:
             echo "a proof is left as sorry"; exit 1
           fi
       - name: Lean tests
-        run: python3 -m unittest tests.test_smoke.LeanTest -v
+        run: python3 -m unittest discover -s tests -p test_lean.py -v

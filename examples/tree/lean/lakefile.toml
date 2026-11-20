@@ -1,0 +1,13 @@
+name = "tree"
+defaultTargets = ["tree-semantics"]
+
+[[require]]
+name = "smh"
+path = "../../../lean"
+
+[[lean_lib]]
+name = "Tree"
+
+[[lean_exe]]
+name = "tree-semantics"
+root = "Main"

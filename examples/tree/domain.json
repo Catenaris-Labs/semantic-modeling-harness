@@ -1,0 +1,12 @@
+{
+  "types": {
+    "Tree": {"union": {"encoding": "external", "cases": {
+      "leaf": {},
+      "node": {"value": {"int": [0, 2]}, "left": {"ref": "Tree"}, "right": {"ref": "Tree"}}
+    }}}
+  },
+  "fields": {
+    "tree": {"ref": "Tree", "maxDepth": 4}
+  },
+  "observe": ["size", "height", "inorder"]
+}

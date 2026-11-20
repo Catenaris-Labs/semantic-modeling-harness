@@ -1,151 +1,155 @@
-# 接入协议
+# Protocol
 
-工具把语义模型、判定器和每个实现都当作“被测对象”：一条能启动的命令。接法相同，只是判定器收发的内容不一样，见“判定器”一节。
+English | [中文](protocol.zh-CN.md)
 
-## 数据格式
+smh treats the semantic model, the judge, the precondition and every implementation as a *subject*: a command it can start. They are all connected the same way; only what the judge and the precondition exchange differs (see their sections).
 
-双方都是每行一个 JSON 对象，UTF-8 编码。
+## Format
 
-**工具写到被测对象的标准输入：**
+One JSON object per line, UTF-8, in both directions.
+
+**smh writes to the subject's standard input:**
 
 ```json
 {"id": 7, "input": {"decision": "ask", "approval": "granted", "hasAgent": true, "guards": [false]}}
 ```
 
-- `id`：这个输入的编号，整数。
-- `input`：一组输入，字段由 `domain.json` 决定。
+- `id`: the number of this case, an integer.
+- `input`: the inputs, with fields as `domain.json` defines them.
 
-**被测对象写到标准输出：**
+**The subject writes to its standard output:**
 
 ```json
 {"id": 7, "output": {"runs": true}}
 ```
 
-- `id`：原样带回。
-- `output`：观察到的结果。只有 `domain.json` 里 `observe` 列出的字段参与比较，其他字段可以带着，方便排查。
+- `id`: as received.
+- `output`: what was observed. Only the fields listed in the domain's `observe` are compared; others may be included to help with debugging.
 
-被测代码在这个输入上出错时，改写一行：
+When the code under test fails on this input, the line is instead:
 
 ```json
-{"id": 7, "error": "说明发生了什么"}
+{"id": 7, "error": "what happened"}
 ```
 
-## 规则
+## Rules
 
-- 每个输入都必须有且只有一行回答，`id` 必须是发过去的那个整数。缺回答、重复回答、回答了没发过的 `id`，工具都会报错退出（退出码 2），不会当作通过。
-- `output` 必须是 JSON 对象。输出必须是 UTF-8，否则工具报错退出（退出码 2）。
-- 回答的顺序不限。
-- 进程必须以退出码 0 结束。非 0 时工具报错，显示标准错误的最后 20 行，并找出导致崩溃的用例：把用例分成两半分别重跑，直到剩下一个。如果两半单独跑都不崩溃，说明用例之间互相影响，通常是被测对象在用例之间保留了状态。
-- 整次运行超过时限（默认 600 秒，配置里写 `"timeout": 秒数`，或者用 `--timeout`）时，工具报错，并指出已经回答了多少个用例、第一个没回答的是哪个。按顺序回答的被测对象，这个用例通常就是卡住的那个。
-- 标准错误可以随便写，工具不解析。
-- 一次运行的所有输入一次性写入，然后关闭标准输入。被测对象读到结尾就可以退出。
-- 同一个被测对象可能被启动很多次：用例按批发送（默认每批 50,000 个，`--batch` 可改），收缩和变异测试也会重新运行它。所以它不能依赖“只运行一次”，也不能在两次运行之间保留状态。
+- Every case gets exactly one answer, with the integer `id` it was sent. A missing answer, a repeated one, or an answer for an `id` that was never sent makes smh stop with an error (exit 2); it is never a pass.
+- `output` must be a JSON object, and the output must be UTF-8; otherwise smh stops with an error (exit 2).
+- Answers may come in any order.
+- The process must exit 0. Otherwise smh reports an error with the last 20 lines of standard error, and finds the case that crashes it by running halves of the cases again until one is left. If neither half crashes on its own, the cases affect each other, usually because the subject keeps state between cases.
+- If a run takes longer than the time limit (600 seconds by default; `"timeout"` in the config or `--timeout`), smh reports an error naming how many cases were answered and the first one that was not. For a subject that answers in order, that is usually the one it is stuck on.
+- Standard error may contain anything; smh does not parse it.
+- All the inputs of a run are written at once, then standard input is closed. The subject can exit when it reaches the end.
+- The same subject may be started many times: cases are sent in batches (50,000 by default, `--batch`), and shrinking and mutation testing run it again. It must not rely on running once, or keep state between runs.
 
-## 输出怎么比较
+## Comparing outputs
 
-按 JSON 的值比较，不沿用某种语言的宽松相等：
+Outputs are compared as JSON values, without any one language's loose equality:
 
-- `true` 和 `1`、`false` 和 `0` 不相等。
-- 数字按数值比较，`1` 和 `1.0` 相等；两个 `NaN` 也算相等；非有限的浮点数和它的字符串形式（`"NaN"`、`"Infinity"`、`"-Infinity"`）相等。
-- 输入空间文件可以按字段设置容差：`"tolerance": {"variance": {"rel": 1e-9, "abs": 1e-12}}`（只写一个数表示绝对容差）。该字段里（包括嵌套的列表和对象中）的数字只需在容差内接近。
-- 没写某个 `observe` 字段，和把它写成 `null` 不相等。
+- `true` differs from `1`, `false` from `0`.
+- Numbers compare by value: `1` equals `1.0`; two `NaN`s are equal; a non-finite double equals its string form (`"NaN"`, `"Infinity"`, `"-Infinity"`).
+- The domain file can give a field a tolerance: `"tolerance": {"variance": {"rel": 1e-9, "abs": 1e-12}}` (a single number is an absolute tolerance). Numbers in that field, also inside its lists and objects, need only be that close.
+- A missing `observe` field differs from one written as `null`.
 
-## “出错”怎么比较
+## Comparing errors
 
-如果一边回答 `error`，另一边回答 `output`，算不一致。两边都回答 `error`，算一致。也就是说，语义模型可以用 `error` 表示“这个输入下代码应该失败”。
+An `error` on one side and an `output` on the other disagree. Two `error`s agree. So the semantic model can answer `error` to say that the code should fail on this input.
 
-## 判定器
+## Judge
 
-判定器用在正确答案不止一个的地方。工具先跑完实现，再给判定器每个输入写一行，带上实现的答案：
+A judge is for inputs with more than one correct answer. smh runs the implementation first, then sends the judge one line per case with the implementation's answer:
 
 ```json
 {"id": 7, "input": {"busy": [false, false], "reserved": 0}, "output": {"agent": 0, "queued": false}}
 ```
 
-实现在这个输入上报了 `error` 时，这一行带的是 `error` 而不是 `output`：
+When the implementation reported an `error` for the input, the line carries `error` instead of `output`:
 
 ```json
-{"id": 7, "input": {...}, "error": "实现报告的错误"}
+{"id": 7, "input": {...}, "error": "the error the implementation reported"}
 ```
 
-判定器对每一行回答一个结论：
+The judge answers each line with a verdict:
 
 ```json
 {"id": 7, "verdict": "accept"}
 {"id": 7, "verdict": "reject", "reason": "agent 0 is not free (free agents: [1])"}
 ```
 
-- `verdict` 只能是 `accept` 或 `reject`，其他值会让工具报错退出（退出码 2）。
-- `reason` 可以不写，但写了会出现在报告里，排查起来方便得多。
-- 实现出错时要不要接受，由判定器决定。规约允许失败就接受，不允许就拒绝。
-- 判定器看到的是实现的完整 `output`，不受 `observe` 限制。
-- 前面“规则”一节的要求同样适用：每行都要回答、顺序不限、退出码为 0。
+- `verdict` is `accept` or `reject`; anything else makes smh stop with an error (exit 2).
+- `reason` is optional, but it appears in the report and makes debugging much easier.
+- Whether an implementation error is acceptable is the judge's decision: accept it if the specification allows the failure, reject it otherwise.
+- The judge sees the implementation's whole `output`, not only the `observe` fields.
+- The rules above apply too: one answer per line, any order, exit 0.
 
-判定器只回答 `error`、不回答 `verdict` 时，工具也会报错退出。判定器自己出错不算实现不合规。
+A judge that answers `error` instead of a `verdict` also makes smh stop with an error: a judge failing is not the implementation breaking the rules.
 
-## 怎么写一个探针
+## Writing a probe
 
-被测对象里负责翻译的那一层叫探针。它只做三件事：读一行、调用真实代码、写一行。逻辑不要写在探针里。
+The part of a subject that translates is the *probe*. It does three things: read a line, call the real code, write a line. Keep logic out of it.
 
-三种常见写法，示例都在 `examples/gate`：
+Three common shapes, all in `examples/gate`:
 
-- **同语言直接调用。** 探针和被测代码用同一种语言，直接引入模块来调用。见 `impl_js/probe.js`。
-- **通过共享库调用。** 被测代码是 C 这类编译型语言时，把它编成共享库，用别的语言的探针去调。见 `impl_c/probe.py`，逻辑全部在 `gate.c` 里。
-- **被测代码自己实现协议。** 见 `impl_python.py`。
+- **Calling in the same language.** The probe imports the code under test and calls it: `impl_js/probe.js`.
+- **Calling through a shared library.** For compiled code such as C, build a shared library and call it from a probe in another language: `impl_c/probe.py`, with all the logic in `gate.c`.
+- **The code speaks the protocol itself:** `impl_python.py`.
 
-被测代码依赖外部环境（策略插件、审批服务、时钟）时，探针负责按 `input` 里的值把这些依赖替换成固定的答复。这样同一个输入每次得到的结果相同。
+When the code under test depends on its environment (policy plugins, an approval service, the clock), the probe replaces those dependencies with fixed answers taken from `input`, so the same input always gives the same result.
 
-## 有状态的被测对象
+## Stateful subjects
 
-要检查操作序列时，输入里放一个操作列表（见下面的 `union` 类型），输出里每一步对应一项：
+To check sequences of operations, put a list of operations in the input (see the `union` type below), and answer with one entry per step:
 
 ```json
 {"id": 3, "input": {"steps": [{"op": "grant", "tool": "read"}, {"op": "call", "tool": "read"}]}}
 {"id": 3, "output": {"steps": [{}, {"runs": true}]}}
 ```
 
-- 每个用例都要从**全新的状态**开始重放。一个用例的结果不能受之前用例的影响，否则同一个输入会得到不同的结果，反例也无法复现。
-- 每一步都给出一项输出，没有可观察结果的步骤写 `{}`。这样不一致时，工具能指出第一个出错的步骤，例如 `differs at steps[3].runs`。
+- Replay every case from a **fresh state**. A case's result must not depend on the cases before it, or the same input gives different results and counterexamples cannot be reproduced.
+- Give every step an entry, `{}` for steps with nothing to observe. Then smh can name the first step that went wrong, e.g. `differs at steps[3].runs`.
 
-## 前置条件
+## Precondition
 
-配置里可以写一个 `"precondition"` 命令，规定哪些输入有效。它也是被测对象，接法相同：
+A config can name a `"precondition"` command that says which inputs are valid. It is a subject too, connected the same way:
 
 ```json
 {"id": 7, "input": {"items": [1, 2], "index": 5}}
 {"id": 7, "valid": false, "reason": "index out of range"}
 ```
 
-- 有效时回答 `{"id": 7, "valid": true}`。`valid` 只能是 `true` 或 `false`，否则工具报错退出（退出码 2）。
-- 无效的输入不交给任何实现。有限的输入空间按原编号保留有效用例；无限的输入空间会继续生成，直到有效用例够数，编号是 0 到 N-1。
-- 输入空间文件里用 `"steps": "字段名"` 指明哪个字段是操作序列时，回答可以带上 `"step": k`，表示第 k 步（从 0 开始）不允许。工具会删掉这一步，再问一次，直到序列有效。修复后和已有用例重复的会被去掉。
-- 一个都不接受时，工具报错退出。有效输入不到 10% 时，工具会提示改写输入空间。
-- 收缩时，候选输入也要先经过前置条件。
-- 检查开始时会打印一行统计：问了多少个输入、保留多少、修复多少、修复后重复多少、无效多少，以及最常见的无效原因。报告文件的 `run.preconditionStats` 里也有这些数字。
+- A valid input gets `{"id": 7, "valid": true}`. `valid` must be `true` or `false`; anything else makes smh stop with an error (exit 2).
+- Invalid inputs go to no implementation. A finite domain keeps the valid cases with their ids; an infinite one is generated until enough cases are valid, numbered 0 to N-1.
+- When the domain names its sequence field (`"steps": "field"`), the answer can carry `"step": k`: step k (from 0) is not allowed. smh drops that step and asks again until the sequence is valid. Repaired inputs that equal one already kept are dropped.
+- A precondition that accepts nothing is an error. With fewer than 10% valid inputs, smh suggests reshaping the domain.
+- Shrinking only proposes inputs the precondition accepts.
+- A check starts with one line of statistics: inputs asked about, kept, repaired, repaired into duplicates, invalid, and the most common reason. The report has them in `run.preconditionStats`.
 
-## 输入空间
+## Input domain
 
-`domain.json` 的每个字段写成只有一个键的对象：
+Each field of `domain.json` is an object with one key:
 
-| 写法 | 取值 |
+| Spec | Values |
 |---|---|
-| `{"bool": true}` | `false`、`true` |
-| `{"enum": ["a", "b"]}` | 列出的值 |
-| `{"int": [0, 3]}` | 0 到 3 的整数，含两端。任一端写 `null` 表示无界 |
-| `{"optional": T}` | `null`，或 T 的任何取值 |
-| `{"list": {"of": T, "maxLen": 2}}` | 元素取自 T 的列表；可加 `minLen`；不写 `maxLen` 表示长度无界 |
-| `{"string": {"alphabet": "ab", "maxLen": 3}}` | 字符串；可加 `minLen`。不写 `alphabet` 时用常见字符加边界字符，不写 `maxLen` 时长度无界 |
-| `{"float": {"min": a, "max": b, "special": false}}` | 双精度浮点数，只做随机生成（无限）；会混入边界值：±0、次正规数、最大值、2^53、0.1 等。`"special": true` 时还会出现 NaN 和 ±∞，以字符串 `"NaN"`、`"Infinity"`、`"-Infinity"` 发送（JSON 没有这些值；Python 的 `float()`、JS 的 `Number()`、Lean 都能读） |
-| `{"record": {"x": T1, "y": T2}}` | 各字段取值的所有组合 |
-| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` 或 `{"op": "pop"}`；`tag` 默认为 `"tag"`；`"encoding": "external"` 时改为 `{"push": {"x": ...}}` 和 `"pop"`，即 Lean `deriving FromJson` 的格式；可加 `"weights": {"pop": 0.2}`，只影响随机用例里各分支出现的频率 |
+| `{"bool": true}` | `false`, `true` |
+| `{"enum": ["a", "b"]}` | the listed values |
+| `{"int": [0, 3]}` | integers 0 to 3 inclusive; `null` for no bound |
+| `{"optional": T}` | `null`, or any value of T |
+| `{"list": {"of": T, "maxLen": 2}}` | lists of values of T; `minLen` optional; no `maxLen` means unbounded length |
+| `{"string": {"alphabet": "ab", "maxLen": 3}}` | strings; `minLen` optional. Without `alphabet`, common characters plus boundary characters; without `maxLen`, unbounded length |
+| `{"float": {"min": a, "max": b, "special": false}}` | doubles, random only (infinite), mixed with boundary values: ±0, subnormals, the largest double, 2^53, 0.1, ... With `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (JSON has no such values; Python's `float()`, JavaScript's `Number()` and Lean read them) |
+| `{"record": {"x": T1, "y": T2}}` | every combination of the fields' values |
+| `{"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}` | JSON objects with distinct keys; K must be a `string` type or an `enum` of strings. Finite when K, V and `maxLen` are; shrinks by dropping entries and shrinking values |
+| `{"ref": "Tree", "maxDepth": 3}` | a value of the named type `Tree`, defined under `"types"` at the top of the domain file; definitions may refer to themselves (`{"ref": "Tree"}` inside), for trees and other recursive data. Each reference crossed uses one level of `maxDepth`; out of depth, a union case needing it is left out (a tree becomes a leaf). With `maxDepth` it is finite when its leaves are; without, values are random and grow deeper with the case size. Shrinking also tries replacing a node by one of its subtrees |
+| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; `tag` defaults to `"tag"`. With `"encoding": "external"`, `{"push": {"x": ...}}` and `"pop"`, the format of Lean's `deriving FromJson`. `"weights": {"pop": 0.2}` only changes how often each case is drawn in random cases |
 
-**有限的输入空间**：每个字段都只有有限个取值（`string` 需要同时写 `alphabet` 和 `maxLen`）。这时可以穷举，第 n 个用例永远是同一个输入。`smh count` 会告诉你一共有多少种。
+**Finite domains**: every field has finitely many values (a `string` needs both `alphabet` and `maxLen`). They can be enumerated in full, and case n is always the same input. `smh count` gives the number.
 
-**无限的输入空间**：只要有一个字段无界，整个输入空间就是无限的。`smh count` 输出 `infinite`；`check` 按种子随机生成用例（默认 1000 个），用例编号是 0 到 N-1，彼此互不相同（抽到重复的就重抽）。字符串和列表从短到长逐渐变长，最长约 30。随机值里会混入边界值：
+**Infinite domains**: one unbounded field makes the whole domain infinite. `smh count` prints `infinite`, and `check` generates random cases from a seed (1000 by default), numbered 0 to N-1 and all distinct (a repeat is drawn again). Strings and lists grow from short to long, up to about 30. Random values are mixed with boundary values:
 
-- 整数：0、±1、±2，以及 2^7、2^8、2^15、2^16、2^31、2^32、2^53、2^63、2^64 和它们的相邻值，只取落在范围内的。
-- 字符：空格、换行、制表符、NUL、双引号、反斜杠、`é`、`e` 加组合重音、零宽空格、`中`、`😀`。
+- integers: 0, ±1, ±2, and 2^7, 2^8, 2^15, 2^16, 2^31, 2^32, 2^53, 2^63, 2^64 and their neighbors, where in range;
+- characters: space, newline, tab, NUL, double quote, backslash, `é`, `e` with a combining accent, a zero-width space, `中`, `😀`.
 
-随机用例出现不一致时，工具会收缩反例：在同一个输入空间里尝试更小的输入，只要仍以同样的方式出错就保留。收缩时同一个被测对象会被多次启动，每轮一次，所以被测对象应当没有副作用，每次启动的结果相同。
+When random cases disagree, smh shrinks the counterexample: it tries smaller inputs from the same domain and keeps any that still fail the same way. Shrinking starts the same subject many times, once per round, so subjects should have no side effects and give the same result every time.
 
-`observe` 列出语义模型参与比较的输出字段。配置里只有判定器、没有语义模型时，可以不写。有语义模型却没写 `observe`，工具会报错，不会因为什么都没比较而算通过。
+`observe` lists the output fields compared with the semantic model. With only a judge and no semantic model, it may be left out. With a semantic model and no `observe`, smh stops with an error instead of passing on nothing compared.

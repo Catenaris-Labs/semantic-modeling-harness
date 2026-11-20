@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import random
 import sys
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -67,6 +68,10 @@ class Type:
     def shrink(self, value: Any) -> Iterator[Any]:
         """Smaller values of this type, most promising first. Never `value` itself."""
         return iter(())
+
+    def empty(self) -> bool:
+        """True when the type has no values at all (a recursion out of depth)."""
+        return False
 
 
 class Bool(Type):
@@ -302,6 +307,8 @@ class List_(Type):
     def shrink(self, value):
         return _sequence_shrinks(value, self.min_len, self.of.shrink)
 
+    def empty(self): return self.min_len > 0 and self.of.empty()
+
 
 # Characters that languages count, escape or compare differently: whitespace
 # and control characters, quotes, a combining accent, a zero-width space, a
@@ -348,15 +355,21 @@ class Record(Type):
             raise DomainError(f"record needs an object of field types, got {fields!r}")
         self.names = list(fields)
         self.types = [parse(fields[n]) for n in self.names]
+        self._count: Any = _UNSET
 
     def count(self):
-        total = 1
-        for t in self.types:
-            c = t.count()
-            if c is None:
-                return None
-            total *= c
-        return total
+        if self._count is _UNSET:      # recursive types make this worth caching
+            total: Optional[int] = 1
+            for t in self.types:
+                c = t.count()
+                if c is None:
+                    total = None
+                    break
+                total *= c
+            self._count = total
+        return self._count
+
+    def empty(self): return any(t.empty() for t in self.types)
 
     def nth(self, index):
         # The last field varies fastest, like itertools.product.
@@ -392,10 +405,16 @@ class Union(Type):
         if self.encoding not in ("internal", "external"):
             raise DomainError(f'union "encoding" must be "internal" or "external", got {self.encoding!r}')
         self.names = list(arg["cases"])
+        # The named type this union defines, if any, for shrinking a node to a subtree.
+        self.defines: Optional[str] = _CTX.defining
+        _CTX.defining = None
         self.cases = [Record(arg["cases"][n]) for n in self.names]
         for n, rec in zip(self.names, self.cases):
             if self.encoding == "internal" and self.tag in rec.names:
                 raise DomainError(f'union case {n!r} has a field named like the tag {self.tag!r}')
+        # Cases that can have a value: a case needing a recursion out of depth cannot.
+        self.live = [i for i, rec in enumerate(self.cases) if not rec.empty()]
+        self._count: Any = _UNSET
         # How often each case is drawn in random cases (default 1 each); enumeration ignores it.
         weights = arg.get("weights")
         self.weights: Optional[List[float]] = None
@@ -420,12 +439,17 @@ class Union(Type):
             return self.names.index(name), fields
         return self.names.index(value[self.tag]), {k: v for k, v in value.items() if k != self.tag}
 
+    def empty(self): return not self.live
+
     def count(self):
-        counts = [c.count() for c in self.cases]
-        return None if None in counts else sum(counts)
+        if self._count is _UNSET:
+            counts = [self.cases[i].count() for i in self.live]
+            self._count = None if None in counts else sum(counts)
+        return self._count
 
     def nth(self, index):
-        for i, rec in enumerate(self.cases):
+        for i in self.live:
+            rec = self.cases[i]
             if index < rec.count():
                 return self._wrap(i, rec.nth(index))
             index -= rec.count()
@@ -433,22 +457,218 @@ class Union(Type):
 
     def random(self, rng, size):
         if self.weights is None:
-            i = rng.randrange(len(self.cases))
+            i = self.live[rng.randrange(len(self.live))]
         else:
-            i = rng.choices(range(len(self.cases)), weights=self.weights)[0]
+            ws = [self.weights[i] for i in self.live]
+            if not any(ws):
+                ws = [1.0] * len(self.live)
+            i = rng.choices(self.live, weights=ws)[0]
         return self._wrap(i, self.cases[i].random(rng, size))
 
-    def smallest(self): return self._wrap(0, self.cases[0].smallest())
+    def smallest(self):
+        i = self.live[0]
+        return self._wrap(i, self.cases[i].smallest())
+
+    def _subtrees(self, i: int, fields: Dict[str, Any]) -> Iterator[Any]:
+        """The values of this same recursive type directly inside a value."""
+        if self.defines is None:
+            return
+        for n, t in zip(self.cases[i].names, self.cases[i].types):
+            if isinstance(t, Ref) and t.name == self.defines:
+                yield fields[n]
+            elif isinstance(t, List_) and isinstance(t.of, Ref) and t.of.name == self.defines:
+                yield from fields[n]
 
     def shrink(self, value):
         i, fields = self._unwrap(value)
-        for j in range(i):
+        # A node can shrink to one of its own subtrees: the strongest step for trees.
+        yield from self._subtrees(i, fields)
+        for j in self.live:
+            if j >= i:
+                break
             yield self._wrap(j, self.cases[j].smallest())
         for smaller in self.cases[i].shrink(fields):
             yield self._wrap(i, smaller)
 
 
+class Map(Type):
+    """JSON objects with distinct keys: {"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}.
+
+    Keys must be strings: a `string` type or an `enum` of strings. Finite when
+    the keys, the values and maxLen are; maps of n entries are enumerated by
+    key subset (in the order of the key type) and then by values.
+    """
+
+    def __init__(self, arg: Dict[str, Any]):
+        if not isinstance(arg, dict) or "keys" not in arg or "values" not in arg:
+            raise DomainError('map needs {"keys": K, "values": V} and optionally "minLen" and "maxLen"')
+        self.keys = parse(arg["keys"])
+        if not (isinstance(self.keys, String) or
+                (isinstance(self.keys, Enum) and all(isinstance(v, str) for v in self.keys.vals))):
+            raise DomainError("map keys must be a string type or an enum of strings (JSON keys are strings)")
+        self.values = parse(arg["values"])
+        self.min_len = arg.get("minLen", 0)
+        self.max_len = arg.get("maxLen")
+        kc = self.keys.count()
+        if kc is not None and self.max_len is not None:
+            self.max_len = min(self.max_len, kc)
+        if self.max_len is not None and self.max_len < self.min_len:
+            raise DomainError(f"map has maxLen below minLen (or fewer keys than minLen): {arg!r}")
+
+    def count(self):
+        k, v = self.keys.count(), self.values.count()
+        if k is None or v is None or self.max_len is None:
+            return None
+        return sum(math.comb(k, n) * v ** n for n in range(self.min_len, self.max_len + 1))
+
+    def nth(self, index):
+        k, v = self.keys.count(), self.values.count()
+        n = self.min_len
+        while index >= math.comb(k, n) * v ** n:
+            index -= math.comb(k, n) * v ** n
+            n += 1
+        subset_index, value_index = divmod(index, v ** n)
+        chosen = _combination(k, n, subset_index)
+        vals = []
+        for _ in range(n):
+            value_index, r = divmod(value_index, v)
+            vals.append(self.values.nth(r))
+        return {self.keys.nth(c): x for c, x in zip(chosen, reversed(vals))}
+
+    def random(self, rng, size):
+        n = _lengths(self.min_len, self.max_len, rng, size)
+        out: Dict[str, Any] = {}
+        attempts = 0
+        while len(out) < n and attempts < n * 20 + 20:
+            attempts += 1
+            key = self.keys.random(rng, size)
+            if key not in out:
+                out[key] = self.values.random(rng, size)
+        return out
+
+    def smallest(self):
+        out: Dict[str, Any] = {}
+        rng = random.Random(0)
+        while len(out) < self.min_len:
+            out.setdefault(self.keys.random(rng, len(out) + 1), self.values.smallest())
+        return out
+
+    def shrink(self, value):
+        items = list(value.items())
+        if len(items) > self.min_len:
+            yield dict(items[:self.min_len])
+            for i in range(len(items)):
+                yield dict(items[:i] + items[i + 1:])
+        for i, (key, val) in enumerate(items):
+            for smaller in self.values.shrink(val):
+                yield dict(items[:i] + [(key, smaller)] + items[i + 1:])
+
+    def empty(self): return self.min_len > 0 and (self.keys.empty() or self.values.empty())
+
+
+def _combination(k: int, n: int, index: int) -> List[int]:
+    """The index-th n-subset of range(k), in lexicographic order."""
+    out, start = [], 0
+    for remaining in range(n, 0, -1):
+        for c in range(start, k):
+            block = math.comb(k - c - 1, remaining - 1)
+            if index < block:
+                out.append(c)
+                start = c + 1
+                break
+            index -= block
+    return out
+
+
+class Empty(Type):
+    """No values: what a recursive reference becomes once its depth is used up."""
+    def count(self): return 0
+    def empty(self): return True
+
+    def random(self, rng, size): raise DomainError("no values (recursion out of depth)")
+    def smallest(self): raise DomainError("no values (recursion out of depth)")
+
+
+# Types are deep enough for any value smh generates when shrinking an unbounded recursion.
+_UNBOUNDED_DEPTH = 64
+# The deepest random value of an unbounded recursion (it grows with the case size).
+_RANDOM_MAX_DEPTH = 8
+
+
+class _Context:
+    """What parse() needs to know about named types: the definitions, the depth
+    left for references met now, and the name being defined."""
+    def __init__(self) -> None:
+        self.defs: Dict[str, Any] = {}
+        self.depth: Optional[int] = None
+        self.defining: Optional[str] = None
+        self.built: Dict[Tuple[str, int], Type] = {}
+
+
+_CTX = _Context()
+_UNSET = object()
+
+
+class Ref(Type):
+    """A reference to a named type: {"ref": "Tree", "maxDepth": 3}.
+
+    Each reference crossed on the way down uses one level of depth; out of
+    depth, the reference has no values, so a union case needing it is left
+    out (a tree can then only be a leaf). With maxDepth the type is finite when
+    its leaves are; without, values are random and grow deeper with the case
+    size.
+    """
+
+    def __init__(self, name: str, depth: Optional[int], ctx: _Context):
+        if name not in ctx.defs:
+            raise DomainError(f"unknown type {name!r} in ref (define it under \"types\")")
+        self.name, self.depth, self.ctx = name, depth, ctx
+
+    def at(self, depth: int) -> Type:
+        """The named type with `depth` levels of references left."""
+        if depth <= 0:
+            return _EMPTY
+        key = (self.name, depth)
+        if key not in self.ctx.built:
+            global _CTX
+            outer = _CTX
+            saved = (self.ctx.depth, self.ctx.defining)
+            _CTX = self.ctx
+            self.ctx.depth, self.ctx.defining = depth - 1, self.name
+            try:
+                self.ctx.built[key] = parse(self.ctx.defs[self.name])
+            finally:
+                self.ctx.depth, self.ctx.defining = saved
+                _CTX = outer
+        return self.ctx.built[key]
+
+    def _bounded(self) -> Type:
+        return self.at(self.depth if self.depth is not None else _UNBOUNDED_DEPTH)
+
+    def empty(self): return self.depth is not None and self._bounded().empty()
+    def count(self): return None if self.depth is None else self._bounded().count()
+    def nth(self, index): return self._bounded().nth(index)
+
+    def random(self, rng, size):
+        if self.depth is None:
+            return self.at(min(_RANDOM_MAX_DEPTH, 1 + size // 3)).random(rng, size)
+        return self._bounded().random(rng, size)
+
+    def smallest(self): return self._bounded().smallest()
+    def shrink(self, value): return self._bounded().shrink(value)
+
+
+_EMPTY = Empty()
+
+
 def parse(spec: Any) -> Type:
+    if isinstance(spec, dict) and "ref" in spec and set(spec) <= {"ref", "maxDepth"}:
+        if _CTX.depth is not None:          # inside a definition: one level further down
+            return Ref(spec["ref"], _CTX.depth, _CTX)
+        depth = spec.get("maxDepth")
+        if depth is not None and (isinstance(depth, bool) or not isinstance(depth, int) or depth < 1):
+            raise DomainError(f"maxDepth must be a positive integer, got {depth!r}")
+        return Ref(spec["ref"], depth, _CTX)
     if not isinstance(spec, dict) or len(spec) != 1:
         raise DomainError(f"a field type must be an object with exactly one key, got {spec!r}")
     kind, arg = next(iter(spec.items()))
@@ -466,6 +686,8 @@ def parse(spec: Any) -> Type:
         return String(arg)
     if kind == "float":
         return Float(arg)
+    if kind == "map":
+        return Map(arg)
     if kind == "record":
         return Record(arg)
     if kind == "union":
@@ -492,7 +714,20 @@ class Domain:
         observe = raw.get("observe", [])
         if not isinstance(observe, list):
             raise DomainError('"observe" must be a list of output field names')
-        self.record = Record(raw["fields"])
+        # Named types, for recursive structures: {"types": {"Tree": {...}}} and {"ref": "Tree"}.
+        defs = raw.get("types", {})
+        if not isinstance(defs, dict):
+            raise DomainError('"types" must map names to type definitions')
+        global _CTX
+        outer = _CTX
+        _CTX = _Context()
+        _CTX.defs = defs
+        try:
+            for name in defs:          # check every definition now, not when first used
+                Ref(name, 1, _CTX).at(1)
+            self.record = Record(raw["fields"])
+        finally:
+            _CTX = outer
         self.names = self.record.names
         # Output fields the semantic model is compared on. A domain checked
         # only by a judge may leave this out.

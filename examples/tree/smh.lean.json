@@ -1,0 +1,9 @@
+{
+  "domain": "domain.json",
+  "semantics": "lean/.lake/build/bin/tree-semantics",
+  "implementations": {
+    "python-reference-model": "python3 semantics.py",
+    "javascript": "node probe.js",
+    "javascript-preorder": "node probe.js --preorder"
+  }
+}

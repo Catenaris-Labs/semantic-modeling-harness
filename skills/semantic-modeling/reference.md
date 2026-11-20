@@ -76,9 +76,20 @@ characters), and a character repeated in the alphabet is drawn more often in
 random cases; enumeration lists each string once.
 | `{"float": {"min": a, "max": b, "special": false}}` | doubles, random only; boundary values mixed in (±0, subnormals, the largest double, 2^53, 0.1, ...); with `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (read them with `float()` / `Number()`) |
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
+| `{"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}` | objects with distinct keys (K: a `string` type or an `enum` of strings) |
+| `{"ref": "Tree", "maxDepth": 3}` | a value of a named type from the domain's `"types"`; recursive definitions give trees. `maxDepth` bounds the recursion (finite, enumerable); without it, random and growing with the case size |
 | `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; with `"encoding": "external"`, `{"push": {"x": ...}}` or `"pop"` (Lean's derived format); `weights` (optional, default 1 each) only changes how often a case is drawn in random cases |
 
-The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...], "steps": name, "tolerance": {field: tol}}`.
+The domain file: `{"types": {name: type, ...}, "fields": {name: type, ...}, "observe": [output field, ...], "steps": name, "tolerance": {field: tol}}`.
+`types` (optional) defines named types for `ref`, e.g. a binary tree:
+
+```json
+"types": {"Tree": {"union": {"encoding": "external", "cases": {
+  "leaf": {}, "node": {"value": {"int": [0, 2]}, "left": {"ref": "Tree"}, "right": {"ref": "Tree"}}}}}}
+```
+
+With `"encoding": "external"` this is exactly the JSON `deriving FromJson` reads for
+`inductive Tree | leaf | node (value : Nat) (left right : Tree)` in Lean.
 `tolerance` (optional) makes numbers in an observed field (nested ones too)
 need only be close: `{"rel": 1e-9, "abs": 1e-12}`, or a number for an absolute
 tolerance.
@@ -364,6 +375,7 @@ Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 | `examples/approvals` | stateful sequences of unbounded length, shrinking |
 | `examples/preview` | unbounded strings and integers; a UTF-16 bug found and shrunk |
 | `examples/ringbuffer` | a precondition repairing push/pop sequences; a wrap-around bug; external union encoding with Lean `deriving`; Lean model and precondition (`lean/`, `smh.lean.json`) |
+| `examples/tree` | a recursive `Tree` type (exhaustive to depth 4, random beyond); an iterative traversal with a pre-order bug, shrunk to a two-node tree; a Lean model deriving `FromJson` for the tree, with theorems |
 | `examples/variance` | doubles and a per-field tolerance; a one-pass variance caught on clustered data; a Lean model with exact rationals and `Smh.F64`; `smh.stdlib.json` finds Python 3.9's `statistics.pvariance` failing on subnormals |
 
 # Detailed guidance
@@ -403,6 +415,12 @@ The workflow in `SKILL.md` points here as "→ G: section".
   `tolerance` unless the specification fixes every bit. Uniform random
   doubles rarely trigger cancellation or overflow; for those, add a domain of
   clustered values (an `enum` of nearby large numbers) or of extremes.
+- **Structured inputs.** Objects with variable keys are `map`s. Trees, nested
+  expressions and other recursive data are named types under `"types"` used
+  with `{"ref": ..., "maxDepth": n}`: exhaustive to that depth, and without
+  `maxDepth` random and deeper as cases grow. Integers sent to JavaScript lose
+  precision above 2^53 (`JSON.parse` reads doubles): bound such fields to
+  ±9007199254740991 unless that precision is what you are checking.
 - **Check the distribution.** Run `smh enumerate domain.json --sample 1000` and
   count how often the patterns your rules are about occur (a `..` that cancels
   a name, a pop after a wrap-around). If only a few percent, bias the alphabet,

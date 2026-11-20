@@ -23,7 +23,7 @@ harness → subject   {"id": 7, "input": {...}}
 subject → harness   {"id": 7, "output": {...}}
 ```
 
-Anything that can read a line of JSON and write a line of JSON can be plugged in. The semantic model and the implementations in every language are connected the same way, and the tool never needs to know what language is on the other side. See [docs/protocol.md](docs/protocol.md) (currently in Chinese).
+Anything that can read a line of JSON and write a line of JSON can be plugged in. The semantic model and the implementations in every language are connected the same way, and the tool never needs to know what language is on the other side. See [docs/protocol.md](docs/protocol.md).
 
 `examples/gate` contains the same permission gate written three times, in Python, JavaScript and C, all checked against one semantic model.
 
@@ -77,7 +77,7 @@ Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays sma
 
 You need three things:
 
-1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `float`, `optional`, `list`, `string`, `record` and `union`; see [docs/protocol.md](docs/protocol.md). Combinations the code is not meant to accept are excluded by a precondition (see below).
+1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `float`, `optional`, `list`, `string`, `map`, `record`, `union` and named, recursive types (`ref`); see [docs/protocol.md](docs/protocol.md). Combinations the code is not meant to accept are excluded by a precondition (see below).
 2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be a Lean semantic model built with the `Smh` library (see below), or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see the next section).
 3. **Implementations**: one or more commands in the same format that call the real code.
 
@@ -236,6 +236,29 @@ ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 k
 
 This is what lets `smh check` run in a project's CI while known bugs are open, and lets `smh mutate` measure a check on an implementation that has them: with `--baseline`, the unchanged code passes, and a mutant counts as detected only by new failures. Differences in the baseline that no longer occur are noted.
 
+## Maps and trees
+
+Objects with variable keys are `map`s: `{"map": {"keys": {"enum": ["a", "b", "c"]}, "values": {"bool": true}, "maxLen": 2}}`. Recursive data is a named type under `"types"`, referred to with `ref`:
+
+```json
+"types": {"Tree": {"union": {"encoding": "external", "cases": {
+  "leaf": {}, "node": {"value": {"int": [0, 2]}, "left": {"ref": "Tree"}, "right": {"ref": "Tree"}}}}}},
+"fields": {"tree": {"ref": "Tree", "maxDepth": 4}}
+```
+
+Each reference uses one level of `maxDepth`, so this domain holds every tree up to depth 4: 7,204 of them, checked exhaustively. Without `maxDepth`, trees are random and grow with the case size. Shrinking also replaces a node by one of its subtrees, which takes a large failing tree down quickly. The `external` encoding is exactly the JSON Lean's `deriving FromJson` reads for `inductive Tree | leaf | node (value : Nat) (left right : Tree)`.
+
+`examples/tree` summarizes a binary tree (size, height, in-order values). An iterative JavaScript version agrees with the model on all 7,204 small trees and on random ones. A version that records each value on its first visit (pre-order) is caught; among random trees the smallest counterexample is shrunk to two nodes with the values 0 and 1:
+
+```
+MISMATCH  javascript-preorder: 663 of 1000 cases differ from the semantic model
+  input          {"tree": {"node": {"value": 0, "left": {"node": {"value": 1, "left": "leaf", "right": "leaf"}}, "right": "leaf"}}}
+  semantics      {"size": 2, "height": 2, "inorder": [1, 0]}
+  implementation {"size": 2, "height": 2, "inorder": [0, 1]}
+```
+
+With unbounded integer values the same check also reports that JavaScript reads integers above 2^53 inexactly (`JSON.parse` uses doubles), so the random domain keeps values within ±(2^53 - 1).
+
 ## Floating point
 
 Doubles get their own domain type, `{"float": {"min": a, "max": b, "special": true}}`: random values mixed with the boundary values where languages and algorithms part ways (±0, subnormals, the largest double, 2^53, 0.1). With `"special": true`, NaN and ±∞ are drawn too; JSON has no such values, so they travel as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, which Python's `float()`, JavaScript's `Number()` and Lean all read. Since floating-point results rarely match to the last bit, an observed field can have a tolerance: `"tolerance": {"variance": {"rel": 1e-9}}`.
@@ -356,7 +379,8 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
 - Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.
 - Doubles with boundary values and per-field tolerances; exact doubles in Lean (`Smh.F64`).
-- Six examples, `gate`, `dispatch`, `approvals`, `preview`, `ringbuffer` and `variance`, plus end-to-end tests.
+- Maps, and recursive types (trees) bounded by depth or random, with subtree shrinking.
+- Seven examples, `gate`, `dispatch`, `approvals`, `preview`, `ringbuffer`, `variance` and `tree`, plus end-to-end tests.
 
 **Limits**
 - **No static extraction from source.** An agent (or a person) reads the code and writes the model, guided by the skill; the harness then checks it. Nothing parses the code under test.
