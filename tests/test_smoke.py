@@ -101,6 +101,18 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(len({json.dumps(c["input"], sort_keys=True) for c in cases}), 1000)
         self.assertGreater(max(len(c["input"]["steps"]) for c in cases), 10)
 
+    def test_union_weights(self):
+        spec = {"fields": {"s": {"list": {"of": {"union": {"tag": "op", "cases": {"a": {}, "b": {}},
+                                                           "weights": {"b": 0}}}}}}}
+        cases = list(Domain(spec).sample(200, seed=1))
+        self.assertTrue(all(step["op"] == "a" for c in cases for step in c["input"]["s"]))
+        spec["fields"]["s"]["list"]["maxLen"] = 1
+        self.assertEqual(Domain(spec).size(), 3)    # enumeration ignores weights
+        for bad in ({"c": 1}, {"a": -1}, {"a": 0, "b": 0}, {"a": True}):
+            spec["fields"]["s"]["list"]["of"]["union"]["weights"] = bad
+            with self.assertRaises(DomainError):
+                Domain(spec)
+
     def test_shrinking_stays_in_the_domain_and_gets_smaller(self):
         domain = Domain({"fields": {"n": {"int": [3, None]},
                                     "xs": {"list": {"of": {"enum": ["a", "b"]}, "minLen": 1}}}})
@@ -364,7 +376,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(run["judge"], "python3 judge.py")
         self.assertEqual(exhaustive["results"]["lowest-first"],
                          {"command": "python3 probe.py lowest", "mismatchCount": 0, "rejectionCount": 0,
-                          "mismatches": [], "rejections": [], "truncated": False})
+                          "knownCount": 0, "mismatches": [], "rejections": [], "truncated": False})
         run = random_run["run"]
         self.assertEqual((run["mode"], run["cases"], run["domainSize"], run["seed"]), ("random", 1000, None, 3))
 
@@ -390,6 +402,70 @@ class OverrideTest(unittest.TestCase):
         result = smh("check", "examples/dispatch/smh.buggy.json", "--judge", "python3 -c pass")
         self.assertEqual(result.returncode, 2)
         self.assertIn("did not answer", result.stderr)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class BaselineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.known = os.path.join(self.tmp, "known.json")
+        result = smh("check", "examples/gate/smh.buggy.json", "--report", self.known)
+        self.assertEqual(result.returncode, 1)
+
+    def test_known_differences_do_not_fail(self):
+        result = smh("check", "examples/gate/smh.buggy.json", "--baseline", self.known)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("on all 126 cases (4 known differences from the baseline)", result.stdout)
+
+    def test_new_differences_still_fail(self):
+        # The same implementation name, now with a different bug: ask always runs.
+        config = write_config(self.tmp, {"domain": os.path.join(GATE, "domain.json"),
+                                         "semantics": f"python3 {os.path.join(GATE, 'semantics.py')}",
+                                         "implementations": {"javascript-buggy": "python3 fake.py"}})
+        with open(os.path.join(self.tmp, "fake.py"), "w", encoding="utf-8") as f:
+            f.write(FAKE_PRELUDE + "for l in sys.stdin:\n    c = json.loads(l); a = answer(c)\n"
+                    "    if c['input']['decision'] == 'ask': a['output']['runs'] = True\n    print(json.dumps(a))\n")
+        result = smh("check", config, "--baseline", self.known, "--report", os.path.join(self.tmp, "r.json"))
+        self.assertEqual(result.returncode, 1)
+        with open(os.path.join(self.tmp, "r.json"), encoding="utf-8") as f:
+            res = json.load(f)["results"]["javascript-buggy"]
+        # The 4 known ones match the baseline exactly; every other ask-that-runs is new.
+        self.assertEqual(res["knownCount"], 4)
+        self.assertTrue(res["mismatches"])
+        self.assertTrue(all(m["input"]["decision"] == "ask" for m in res["mismatches"]))
+
+    def test_fixed_differences_are_noted(self):
+        config = write_config(self.tmp, {"domain": os.path.join(GATE, "domain.json"),
+                                         "semantics": f"python3 {os.path.join(GATE, 'semantics.py')}",
+                                         "implementations": {"javascript-buggy":
+                                                             f"node {os.path.join(GATE, 'impl_js', 'probe.js')}"}})
+        result = smh("check", config, "--baseline", self.known)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("4 differences in the baseline did not occur this time", result.stdout)
+
+    def test_truncated_report_cannot_be_a_baseline(self):
+        with open(self.known, encoding="utf-8") as f:
+            report = json.load(f)
+        report["results"]["javascript-buggy"]["truncated"] = True
+        with open(self.known, "w", encoding="utf-8") as f:
+            json.dump(report, f)
+        result = smh("check", "examples/gate/smh.buggy.json", "--baseline", self.known)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("truncated", result.stderr)
+
+    def test_mutation_testing_with_known_bugs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = os.path.join(tmp, "gate")
+            shutil.copytree(GATE, gate, ignore=shutil.ignore_patterns("lean", "__pycache__"))
+            source = os.path.join(gate, "impl_js", "gate.js")
+            without = smh("mutate", os.path.join(gate, "smh.buggy.json"), "--source", source + ":15-19")
+            self.assertEqual(without.returncode, 2)
+            self.assertIn("pass it as --baseline", without.stderr)
+            result = smh("mutate", os.path.join(gate, "smh.buggy.json"), "--source", source + ":15-19",
+                         "--baseline", self.known)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("the check kills 5 of 5 valid mutants", result.stdout)
 
 
 class LargeDomainTest(unittest.TestCase):
@@ -679,6 +755,16 @@ class MutateTest(unittest.TestCase):
             json.dump(domain, f)
         result = self.mutate_patches("--patch", missed, "--domain", "three.json")
         self.assertIn("the check kills 1 of 1 valid mutants (100%)", result.stdout)
+        self.assertRestored()
+
+    def test_inserted_lines_are_shown_as_inserted(self):
+        added = self.write_patch("added.diff", "A harmless extra line.",
+                                 "    def execute(self, decision, approval, has_agent):\n",
+                                 "    def execute(self, decision, approval, has_agent):\n        has_agent = has_agent\n")
+        result = self.mutate_patches("--patch", added)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(lines inserted here)", result.stdout)
+        self.assertIn("+ has_agent = has_agent", result.stdout)
         self.assertRestored()
 
     def test_invalid_and_equivalent_patches_do_not_count(self):

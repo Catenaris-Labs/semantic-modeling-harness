@@ -135,7 +135,7 @@
 | `{"list": {"of": T, "maxLen": 2}}` | 元素取自 T 的列表；可加 `minLen`；不写 `maxLen` 表示长度无界 |
 | `{"string": {"alphabet": "ab", "maxLen": 3}}` | 字符串；可加 `minLen`。不写 `alphabet` 时用常见字符加边界字符，不写 `maxLen` 时长度无界 |
 | `{"record": {"x": T1, "y": T2}}` | 各字段取值的所有组合 |
-| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` 或 `{"op": "pop"}`；`tag` 默认为 `"tag"` |
+| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` 或 `{"op": "pop"}`；`tag` 默认为 `"tag"`；可加 `"weights": {"pop": 0.2}`，只影响随机用例里各分支出现的频率 |
 
 **有限的输入空间**：每个字段都只有有限个取值（`string` 需要同时写 `alphabet` 和 `maxLen`）。这时可以穷举，第 n 个用例永远是同一个输入。`smh count` 会告诉你一共有多少种。
 

@@ -221,6 +221,21 @@ MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
 
 在 Lean 里，`Smh.servePrecondition` 用来提供前置条件，`Smh.firstForbidden` 用来找出状态机里第一个被禁止的步骤（见 `examples/ringbuffer/lean`，由 `smh.lean.json` 检查）。有效输入不到 10% 时，工具会建议改写输入空间。
 
+## 已知差异
+
+所有反例都归类之后，有些差异就是已知的了：文档里写明的分歧、已经报告但还没修的 bug。把那份报告保存下来，在之后的运行里用 `--baseline` 传入：输入相同、答案也相同的失败算作已知，不会让这次运行失败；其他的都算新的，包括输入已知、但答案变了的情况。
+
+```bash
+python3 -m smh check examples/gate/smh.buggy.json --report known.json     # 退出码 1：4 个不一致，已归类
+python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # 退出码 0
+```
+
+```
+ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 known differences from the baseline)
+```
+
+有了它，项目在已知 bug 还没修好时也能把 `smh check` 放进 CI；`smh mutate` 也能在有已知 bug 的实现上衡量检查强度：带上 `--baseline` 后，未修改的代码可以通过检查，只有新出现的失败才算杀死变异体。基线里记录、但这次没有出现的差异，工具会提示出来。
+
 ## Lean 语义模型
 
 `lean/` 是一个小的 Lean 库 `Smh`，把 Lean 定义按本工具的协议跑起来。你证明定理用的定义，就是实际执行的定义：
@@ -321,6 +336,7 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - 写语义模型的 agent skill（`skills/semantic-modeling/`）。
 - 源码片段的追踪和变化检测。
 - 前置条件：排除无效输入，逐步修复无效序列，收缩时只尝试有效输入。
+- 已知差异的基线（`--baseline`），用于 CI，以及在有已知 bug 的代码上做变异测试。
 - 五个示例：`gate`、`dispatch`、`approvals`、`preview`、`ringbuffer`，以及端到端测试。
 
 **局限**

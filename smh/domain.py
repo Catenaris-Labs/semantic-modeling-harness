@@ -310,13 +310,23 @@ class Union(Type):
 
     def __init__(self, arg: Dict[str, Any]):
         if not isinstance(arg, dict) or not isinstance(arg.get("cases"), dict) or not arg["cases"]:
-            raise DomainError('union needs {"cases": {"name": {fields}, ...}} and optionally "tag"')
+            raise DomainError('union needs {"cases": {"name": {fields}, ...}} and optionally "tag" and "weights"')
         self.tag = arg.get("tag", "tag")
         self.names = list(arg["cases"])
         self.cases = [Record(arg["cases"][n]) for n in self.names]
         for n, rec in zip(self.names, self.cases):
             if self.tag in rec.names:
                 raise DomainError(f'union case {n!r} has a field named like the tag {self.tag!r}')
+        # How often each case is drawn in random cases (default 1 each); enumeration ignores it.
+        weights = arg.get("weights")
+        self.weights: Optional[List[float]] = None
+        if weights is not None:
+            if not isinstance(weights, dict) or any(k not in self.names for k in weights):
+                raise DomainError(f"union weights must map case names to numbers, got {weights!r}")
+            ws = [weights.get(n, 1) for n in self.names]
+            if any(isinstance(w, bool) or not isinstance(w, (int, float)) or w < 0 for w in ws) or not any(ws):
+                raise DomainError(f"union weights must be non-negative numbers, not all zero: {weights!r}")
+            self.weights = [float(w) for w in ws]
 
     def _wrap(self, i: int, fields: Dict[str, Any]) -> Dict[str, Any]:
         return {self.tag: self.names[i], **fields}
@@ -333,7 +343,10 @@ class Union(Type):
         raise IndexError(index)
 
     def random(self, rng, size):
-        i = rng.randrange(len(self.cases))
+        if self.weights is None:
+            i = rng.randrange(len(self.cases))
+        else:
+            i = rng.choices(range(len(self.cases)), weights=self.weights)[0]
         return self._wrap(i, self.cases[i].random(rng, size))
 
     def smallest(self): return self._wrap(0, self.cases[0].smallest())

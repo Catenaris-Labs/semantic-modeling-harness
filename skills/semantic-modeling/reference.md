@@ -27,8 +27,8 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
-| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
 Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
@@ -75,7 +75,7 @@ zero-width space, `中`, `😀`). They never contain separators such as `/` or
 characters), and a character repeated in the alphabet is drawn more often in
 random cases; enumeration lists each string once.
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
-| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}` |
+| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; `weights` (optional, default 1 each) only changes how often a case is drawn in random cases |
 
 The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...], "steps": name}`.
 `observe` may be omitted when only a judge is used. `steps` (optional) names
@@ -154,6 +154,27 @@ tool's documentation for the exact option names.
   `{"testRunner": "command", "commandRunner": {"command": "python3 -m smh check smh.json --only javascript --fail-fast"}, "mutate": ["src/**/*.js"]}`.
 - **cosmic-ray** (Python): `test-command = "python3 -m smh check smh.json --only python --fail-fast"`.
 
+## Baseline
+
+`--baseline REPORT` (on `check` and `mutate`) takes a report from an earlier
+`check`. A failure with the same input and the same answers as one in that
+report is known: it is counted (`knownCount`) but does not fail the run. Any
+other failure is new, including a known input whose answers changed. Known
+differences that no longer occur are noted (`noLongerSeen`). A report whose
+results were truncated cannot be a baseline. With `mutate`, the unchanged
+code must have no new failures, and only new failures detect a mutant.
+
+## Mutant report
+
+`smh mutate --report` writes `{"run": {...}, "score": {...}, "mutants": [...]}`.
+`score` has `killed`, `crashed`, `timeout`, `survived`, `invalid`,
+`equivalent`, `valid`, `detected` and `percent`. Each mutant has `label` (the
+operator or the patch and its description), `path`, `line`, `column`,
+`before`, `after` (empty for inserted or deleted lines), `status` (one of the
+outcomes above), `detail`, `example` (an input that showed it, when known)
+and, for survivors, `reach`: `{"reached": true|false|null, "detail": ...,
+"example": ...}`.
+
 ## Report file
 
 `--report FILE` writes:
@@ -176,6 +197,27 @@ infinite domain). Each result also has `mismatchCount` and `rejectionCount`
 Comparison is strict JSON equality on the observed fields: `true` differs from
 `1`, a missing field differs from `null`, `1` equals `1.0`. Two `error`
 answers agree.
+
+## Probe template for a sequence of steps
+
+```python
+import json, sys
+from mypackage import Thing
+
+for line in sys.stdin:
+    case = json.loads(line)
+    thing = Thing()                       # fresh state for every case
+    out = []
+    for step in case["input"]["steps"]:
+        try:
+            if step["op"] == "write":
+                out.append({"value": thing.write(step["s"])})
+            elif step["op"] == "close":
+                out.append({"value": thing.close()})
+        except Exception as e:            # a step may fail as specified; record it and go on
+            out.append({"error": type(e).__name__})
+    print(json.dumps({"id": case["id"], "output": {"steps": out}}))
+```
 
 ## Probe template (Python)
 

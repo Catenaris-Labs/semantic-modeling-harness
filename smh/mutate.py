@@ -331,7 +331,10 @@ def _first_change(old: str, new: str) -> Tuple[int, str, str]:
     a, b = old.split("\n"), new.split("\n")
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
         if tag != "equal":
-            return i1 + 1, a[i1] if i1 < len(a) else "", b[j1] if j1 < len(b) else ""
+            # An inserted line has no "before", a deleted one no "after".
+            before = a[i1] if tag != "insert" and i1 < len(a) else ""
+            after = b[j1] if tag != "delete" and j1 < len(b) else ""
+            return i1 + 1, before, after
     return 1, "", ""
 
 

@@ -221,6 +221,21 @@ MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
 
 In Lean, `Smh.servePrecondition` serves a precondition, and `Smh.firstForbidden` finds the first forbidden step of a state machine (`examples/ringbuffer/lean`, checked by `smh.lean.json`). If fewer than 10% of inputs are valid, smh suggests reshaping the domain instead.
 
+## Known differences
+
+Once every counterexample is classified, some differences are known: a documented divergence, a bug reported but not fixed yet. Save that report and pass it as `--baseline` to later runs: a failure with the same input and the same answers is counted as known and does not fail the run; anything else is new, including a known input whose answers changed.
+
+```bash
+python3 -m smh check examples/gate/smh.buggy.json --report known.json     # exit 1: 4 mismatches, classified
+python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # exit 0
+```
+
+```
+ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 known differences from the baseline)
+```
+
+This is what lets `smh check` run in a project's CI while known bugs are open, and lets `smh mutate` measure a check on an implementation that has them: with `--baseline`, the unchanged code passes, and a mutant counts as detected only by new failures. Differences in the baseline that no longer occur are noted.
+
 ## Lean semantic models
 
 `lean/` is a small Lean library, `Smh`, that serves Lean definitions in the harness protocol. The definitions you prove theorems about are the ones that run:
@@ -321,6 +336,7 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - An agent skill for writing semantic models (`skills/semantic-modeling/`).
 - Tracking source spans and detecting changes.
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
+- Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.
 - Five examples, `gate`, `dispatch`, `approvals`, `preview` and `ringbuffer`, plus end-to-end tests.
 
 **Limits**

@@ -8,9 +8,9 @@ import shlex
 import subprocess
 import sys
 import time
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from . import __version__, mutate as mutate_mod, trace as trace_mod
+from . import __version__, baseline as baseline_mod, mutate as mutate_mod, trace as trace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
 from .domain import Domain, DomainError
@@ -209,6 +209,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     # One batch at a time: the semantic model, then every implementation (and
     # the judge). Only failures are kept, never every answer.
+    baseline = baseline_mod.load(args.baseline)
     results: Dict[str, Dict[str, Any]] = {}
     total = 0
     stop = False
@@ -218,8 +219,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         for name in names:
             impl_cmd = config["implementations"][name]
             res = results.setdefault(name, {"command": impl_cmd, "mismatchCount": 0, "rejectionCount": 0,
-                                            "mismatches": [], "rejections": []})
+                                            "knownCount": 0, "mismatches": [], "rejections": []})
             mismatches, rejected = checker.run(impl_cmd, batch, semantics)
+            if baseline is not None:
+                mismatches, known_m = baseline.split(name, mismatches, "mismatch")
+                rejected, known_r = baseline.split(name, rejected, "rejection")
+                res["knownCount"] += known_m + known_r
             res["mismatchCount"] += len(mismatches)
             res["rejectionCount"] += len(rejected)
             res["mismatches"].extend(mismatches[:MAX_STORED - len(res["mismatches"])])
@@ -239,7 +244,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         passed.append("the judge accepts every answer")
 
     failed = False
-    report: Dict[str, Any] = {"run": {**_run_info(args, st, total), "shrink": shrink}, "results": {}}
+    report: Dict[str, Any] = {"run": {**_run_info(args, st, total), "shrink": shrink,
+                                      "baseline": os.path.abspath(args.baseline) if args.baseline else None},
+                              "results": {}}
     for name, res in results.items():
         mismatches, rejected = res["mismatches"], res["rejections"]
         if shrink:
@@ -248,6 +255,14 @@ def cmd_check(args: argparse.Namespace) -> int:
                     # Shrink a few more than are shown: several often shrink to the same input.
                     checker.shrink(res["command"], sorted(failures, key=size_of)[:args.show * 3], kind)
         res["truncated"] = res["mismatchCount"] > len(mismatches) or res["rejectionCount"] > len(rejected)
+        known_note = ""
+        if baseline is not None:
+            gone = baseline.size(name) - res["knownCount"]
+            res["noLongerSeen"] = max(gone, 0)
+            known_note = f' ({res["knownCount"]} known differences from the baseline)' if res["knownCount"] else ""
+            if gone > 0 and not args.fail_fast:
+                print(f"note      {name}: {gone} differences in the baseline did not occur this time "
+                      "(fixed, or not among these cases)")
         report["results"][name] = res
         if mismatches:
             _print_failures(f"MISMATCH  {name}: {res['mismatchCount']} of {total} cases differ from the semantic model",
@@ -257,9 +272,11 @@ def cmd_check(args: argparse.Namespace) -> int:
                             rejected, ["implementation", "reason"], args.show, res["rejectionCount"])
         if mismatches or rejected:
             failed = True
+            if res.get("knownCount"):
+                print(f"          (and {res['knownCount']} known differences from the baseline)")
         else:
             sep = ", on" if len(passed) > 1 else " on"
-            print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}")
+            print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}{known_note}")
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
             f.write(_json(report, indent=2) + "\n")
@@ -278,6 +295,13 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     if not args.source and not args.patch:
         raise ValueError("give the code to mutate with --source, or hand-written bugs with --patch")
     impl_cmd = impls[args.impl]
+    baseline = baseline_mod.load(args.baseline)
+
+    def new_failures(m: List[Dict[str, Any]], r: List[Dict[str, Any]]) -> Tuple[list, list]:
+        """Failures not in the baseline: only these show that a mutant changed something."""
+        if baseline is None:
+            return m, r
+        return baseline.split(args.impl, m, "mismatch")[0], baseline.split(args.impl, r, "rejection")[0]
 
     candidates: List[mutate_mod.Candidate] = []
     for spec in args.source or []:
@@ -301,21 +325,22 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     # The check must pass before mutants can say anything about it.
     started = time.monotonic()
     semantics = st.checker.run_semantics(cases)
-    mismatches, rejected = st.checker.run(impl_cmd, cases, semantics)
-    baseline = time.monotonic() - started
+    mismatches, rejected = new_failures(*st.checker.run(impl_cmd, cases, semantics))
+    baseline_time = time.monotonic() - started
     if mismatches or rejected:
+        hint = ("these are not in the baseline" if baseline is not None
+                else "classify them, save a report, and pass it as --baseline, or fix them")
         raise ValueError(f"the check does not pass on the unmutated {args.impl!r} "
-                         f"({len(mismatches)} mismatches, {len(rejected)} rejections); "
-                         "fix or classify those first, then measure its strength")
+                         f"({len(mismatches)} mismatches, {len(rejected)} rejections); {hint}")
 
     # A mutant can loop forever (a loop bound pushed past its end), so allow
     # each one a generous multiple of the unmutated run, not the full timeout.
-    per_mutant = min(st.timeout, max(5.0, 10 * baseline))
+    per_mutant = min(st.timeout, max(5.0, 10 * baseline_time))
     checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, st.base, per_mutant)
 
     def check(locate: bool) -> mutate_mod.Outcome:
         try:
-            m, r = checker.run(impl_cmd, cases, semantics, locate=locate)
+            m, r = new_failures(*checker.run(impl_cmd, cases, semantics, locate=locate))
         except SubjectError as e:
             status = "timeout" if e.kind == "timeout" else "crashed"
             return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
@@ -354,7 +379,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     for r in survivors:
         reach = r["reach"]
         if reach["reached"] is False:
-            why = "no case runs this line: widen the domain"
+            why = ("no case runs this line: widen the domain, unless it cannot be reached through the "
+                   "interface being checked (then it is equivalent)")
         elif reach["reached"]:
             eg = f' (e.g. {_json(reach["example"])})' if "example" in reach else ""
             why = (f"cases run this line{eg}, but none shows the change: the domain may lack the input that "
@@ -364,8 +390,9 @@ def cmd_mutate(args: argparse.Namespace) -> int:
             why = f'reach {reach["detail"]}'
         print(f'SURVIVED  {r["path"]}:{r["line"]}:{r["column"]}  {r["label"]}')
         print(f"          {why}")
-        print(f'  - {str(r["before"]).strip()}')
-        print(f'  + {str(r["after"]).strip()}')
+        before, after = str(r["before"]).strip(), str(r["after"]).strip()
+        print(f"  - {before}" if before else "  (lines inserted here)")
+        print(f"  + {after}" if after else "  (lines deleted)")
     if not results:
         print("no mutants: nothing in the given source lines matches a mutation operator")
     print(f"mutants   {args.impl}: the check kills {detected} of {valid} valid mutants ({score:.0f}%) on {scope}")
@@ -376,6 +403,7 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     if args.report:
         report = {"run": {**_run_info(args, st, len(cases)), "implementation": args.impl, "command": impl_cmd,
                           "sources": args.source or [], "patches": args.patch or [], "build": args.build,
+                          "baseline": os.path.abspath(args.baseline) if args.baseline else None,
                           "mutantTimeout": per_mutant},
                   "score": {**counts, "valid": valid, "detected": detected, "percent": round(score, 1)},
                   "mutants": results}
@@ -443,6 +471,9 @@ def main(argv: List[str] = None) -> int:
                    help="do not shrink counterexamples found among random cases")
     p.add_argument("--batch", type=int, metavar="N",
                    help=f"send cases to the subjects N at a time (default {DEFAULT_BATCH})")
+    p.add_argument("--baseline", metavar="REPORT",
+                   help="a report from an earlier check: failures in it (same input, same answers) are known "
+                        "and do not fail this run")
     p.add_argument("--fail-fast", action="store_true",
                    help="stop at the first implementation that fails, without shrinking "
                         "(for running smh check as the test command of a mutation tool)")
@@ -463,6 +494,9 @@ def main(argv: List[str] = None) -> int:
                         "invalid (Python, JavaScript and C are syntax-checked without it)")
     p.add_argument("--max", type=int, help="try at most this many generated mutants")
     p.add_argument("--min-score", type=float, metavar="PERCENT", help="exit 1 when fewer mutants are killed")
+    p.add_argument("--baseline", metavar="REPORT",
+                   help="known failures from an earlier check report: the check passes if nothing else fails, "
+                        "and a mutant counts as detected only by new failures")
     p.add_argument("--report", help="write every mutant and its outcome to this JSON file")
     p.add_argument("--domain", help='use this domain file instead of the config\'s "domain"')
     p.add_argument("--semantics", metavar="COMMAND", help="use this semantic model command instead of the config's")

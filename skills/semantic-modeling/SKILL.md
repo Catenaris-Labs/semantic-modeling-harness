@@ -37,15 +37,18 @@ the config format. This file is the workflow.
 6. **When you must guess, guess strict.** If a rule is ambiguous and you cannot
    ask, pick the reading that makes the check stricter, so the ambiguity shows
    up as counterexamples you report, instead of being absorbed by the model
-   where nobody sees it. When two readings are equally strict (each makes a
-   different implementation fail), prefer the governing standard over any one
-   implementation's docs. Record the question and the reading you chose.
+   where nobody sees it. When two readings are equally strict (both are
+   deterministic, or each makes a different implementation fail), prefer the
+   governing statement (the standard, or the general interface the class
+   documents itself as following) over any one implementation's docs. Record
+   the question and the reading you chose.
 7. **Allowed variation is the user's decision, not yours.** If implementations
    may legitimately differ (options, platforms, documented dialects), do not
    build that freedom into the model on your own: first check them all against
    one model, report every difference, and only then, with the user's
    agreement (or, when you cannot ask, as a clearly labeled second check),
-   model the variants.
+   model the variants. That labeled variant is also what step 9 breaks when
+   the strict model fails everywhere.
 
 ## Workflow
 
@@ -110,6 +113,15 @@ how they are computed.
 Each case is a whole sequence replayed from a **fresh state**, and the output
 has one entry per step (`{"steps": [{}, {"runs": true}]}`), so a mismatch
 names the first step that went wrong (`differs at steps[3].runs`).
+
+When a step can fail as specified behavior (`ValueError` on a closed file),
+record it as that step's output and carry on: `{"error": "ValueError"}`, the
+exception's class name, not its message. That is representation, not logic,
+and the model answers the same way for that step. Use a whole-case `error`
+only when the sequence cannot continue at all.
+
+Use union `"weights"` to make some operations rarer in random cases (a
+`"close"` drawn as often as anything else ends most sequences early).
 
 **Inputs the code is not meant to accept.** If some combinations are invalid
 (an index past the end, `pop` on an empty queue, `write` before `open`), do not
@@ -190,7 +202,9 @@ Rules for Lean models:
 - The `Smh` library depends only on Lean core: no Mathlib, so no `tauto`,
   `aesop` or Mathlib lemmas. `simp`, `omega`, `decide`, `rcases` and the core
   `List`/`String` lemmas are available. Its first build writes `.lake/` inside
-  the smh checkout's `lean/` folder; that is expected.
+  the smh checkout's `lean/` folder. If you must not touch that checkout,
+  copy the `lean/` folder into your work directory and point `path` at the
+  copy, or use the `git` dependency (`reference.md`).
 
 **Reference model in another language** when Lean is not set up yet: a short
 program in the same protocol. Keep it as plain as possible; it is a stepping
@@ -254,7 +268,9 @@ Watch for: `true` vs `1` (smh compares strictly), a missing field vs `null`,
 integer overflow, string length in code points vs UTF-16 units vs bytes,
 unordered collections, time and randomness.
 
-Re-run until every remaining counterexample is classified.
+Re-run until every remaining counterexample is classified. Then save the
+report: passed as `--baseline` to later runs (and to `smh mutate`), it makes
+exactly those classified differences known, so only new ones fail.
 
 **Thousands of counterexamples.** Exhaustive runs are not shrunk and print
 only a few. Do not classify by eye: write a small script over `report.json`
@@ -298,7 +314,17 @@ smh mutate smh.json --impl NAME --source path/to/code.py:START-END --report muta
 ```
 
 Point `--source` at the lines the implementation runs for this unit (not the
-probe, not the model). Use `--build` when the language is not Python,
+probe, not the model).
+
+`smh mutate` needs a check that passes on the unchanged code. If the
+implementation has known, classified differences (real bugs you are
+reporting, an agreed divergence), save the check's report and pass it as
+`--baseline`: those exact failures are then known, the check passes, and a
+mutant is detected only by failures that are new. Do not narrow the domain
+or write a precondition to hide known bugs; the baseline keeps them visible
+in every report. If an implementation has no source you can edit (a compiled
+built-in), it cannot be mutated: say so, and rely on the broken-model check
+and on mutating the other implementations. Use `--build` when the language is not Python,
 JavaScript or C, so mutants that do not build are counted as invalid rather
 than as detected.
 
@@ -306,7 +332,9 @@ For each survivor, smh reports whether any case runs its line. Decide and
 write down:
 
 - **not reached**: the domain is the gap. Widen it so some case runs the
-  line, and run again;
+  line, and run again. If no input to the interface you check can reach the
+  line (code only other callers use), it is equivalent for this check: say
+  so;
 - **reached, but no case shows the change**: find the input that would (a
   longer list, another value, a boundary) and add it to the domain, or add the
   missing field to `observe`, or tighten the judge;
