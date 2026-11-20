@@ -14,18 +14,54 @@ A judge is run the same way, but it is sent answers to judge and replies with
 Anything that would let a case go unchecked is an error, never a pass: a
 missing, repeated or unknown id, an output that is not an object, a crash or a
 timeout. When the subject crashes or hangs, the error names the case.
+
+Large runs are split into contiguous chunks, each sent to its own copy of the
+subject at the same time (`set_jobs`). Subjects may therefore run as several
+processes at once, and must not share files or other state between runs.
 """
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 DEFAULT_TIMEOUT = 600.0
 # A crash is narrowed down to one case by running halves of the cases again;
 # this bounds how many extra runs that may take.
 MAX_BISECT_RUNS = 40
+# How many copies of a subject may run at once, and the fewest cases worth a
+# copy of their own: starting a process costs time, and a subject that keeps
+# state between cases should still be caught on a run of this many.
+DEFAULT_JOBS = min(os.cpu_count() or 1, 8)
+MIN_CHUNK = 250
+_jobs = DEFAULT_JOBS
+
+
+def set_jobs(jobs: int) -> None:
+    """Set how many copies of a subject run_subject may start at once."""
+    global _jobs
+    if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
+        raise ValueError(f'"jobs" must be a positive integer, got {jobs!r}')
+    _jobs = jobs
+
+
+def current_jobs() -> int:
+    return _jobs
+
+
+def chunks(case_list: List[Any], jobs: int) -> List[List[Any]]:
+    """Split cases into at most `jobs` contiguous chunks of at least MIN_CHUNK cases."""
+    n = max(1, min(jobs, len(case_list) // MIN_CHUNK))
+    size, extra = divmod(len(case_list), n)
+    out, start = [], 0
+    for k in range(n):
+        end = start + size + (1 if k < extra else 0)
+        out.append(case_list[start:end])
+        start = end
+    return out
 
 
 class SubjectError(RuntimeError):
@@ -133,14 +169,28 @@ def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str],
 def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str] = None,
                 timeout: float = DEFAULT_TIMEOUT,
                 answer_keys: Sequence[str] = ("output", "error"),
-                locate: bool = True) -> Dict[int, Dict[str, Any]]:
+                locate: bool = True, jobs: Optional[int] = None) -> Dict[int, Dict[str, Any]]:
     """Feed every case to `command` and return its answers keyed by case id.
 
     Each answer must carry an "id" and at least one of `answer_keys`. With
     `locate`, a crash is narrowed down to the case that causes it (this runs
-    the subject again on parts of the cases).
+    the subject again on parts of the cases). Large runs are split into
+    chunks run at once (`jobs`, default from set_jobs).
     """
     case_list: List[Dict[str, Any]] = list(cases)
+    parts = chunks(case_list, _jobs if jobs is None else jobs)
+    if len(parts) == 1:
+        return _run_chunk(command, case_list, cwd, timeout, answer_keys, locate)
+    with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        futures = [pool.submit(_run_chunk, command, part, cwd, timeout, answer_keys, locate) for part in parts]
+    answers: Dict[int, Dict[str, Any]] = {}
+    for f in futures:              # the first failing chunk in case order is reported
+        answers.update(f.result())
+    return answers
+
+
+def _run_chunk(command: str, case_list: List[Dict[str, Any]], cwd: Optional[str], timeout: float,
+               answer_keys: Sequence[str], locate: bool) -> Dict[int, Dict[str, Any]]:
     run = _run_once(command, case_list, cwd, timeout)
 
     if run.returncode is None:

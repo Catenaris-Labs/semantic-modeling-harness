@@ -27,11 +27,14 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
-| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
+| `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--jobs N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`, `--jobs`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
 Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
+Runs of 500+ cases are split among up to `--jobs N` copies of the subject
+running at once (default: the CPU count, at most 8): probes must not write
+to shared files. Use `--jobs 1` for a subject that cannot run twice at once.
 Infinite domains default to 1000 random cases (seed 0), all distinct.
 Counterexamples found among random cases are shrunk unless `--no-shrink`.
 `trace pin` prints the first and last line of every span it pins.
@@ -53,7 +56,7 @@ Counterexamples found among random cases are shrunk unless `--no-shrink`.
 ```
 
 At least one of `semantics` and `judge`. `timeout` (seconds per subject run,
-default 600) is optional. A command may carry arguments
+default 600) and `jobs` (copies of a subject run at once) are optional. A command may carry arguments
 (`"semantics": "lean/.lake/build/bin/my-model python"`). Commands run in the config's directory
 and are split like a shell command line (no pipes or redirection).
 

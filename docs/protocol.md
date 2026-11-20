@@ -44,6 +44,7 @@ When the code under test fails on this input, the line is instead:
 - Standard error may contain anything; smh does not parse it.
 - All the inputs of a run are written at once, then standard input is closed. The subject can exit when it reaches the end.
 - The same subject may be started many times: cases are sent in batches (50,000 by default, `--batch`), and shrinking and mutation testing run it again. It must not rely on running once, or keep state between runs.
+- Several copies may run at once: a run of 500 cases or more is split into contiguous parts, each sent to its own copy (up to 8 by default, fewer on machines with fewer CPUs; `"jobs"` in the config or `--jobs`, and 1 runs one copy at a time). Copies must not share files, ports or other state.
 
 ## Comparing outputs
 

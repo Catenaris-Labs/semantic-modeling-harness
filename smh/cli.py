@@ -11,7 +11,7 @@ import time
 import unicodedata
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from . import __version__, baseline as baseline_mod, mutate as mutate_mod, trace as trace_mod
+from . import __version__, baseline as baseline_mod, mutate as mutate_mod, runner, trace as trace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
 from .domain import Domain, DomainError
@@ -142,6 +142,8 @@ def _setup(args: argparse.Namespace) -> _Setup:
     timeout = args.timeout if args.timeout is not None else config.get("timeout", DEFAULT_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError(f'"timeout" must be a positive number of seconds, got {timeout!r}')
+    jobs = args.jobs if args.jobs is not None else config.get("jobs", runner.DEFAULT_JOBS)
+    runner.set_jobs(jobs)
 
     if args.sample is not None and args.sample < 1:
         raise ValueError("--sample must be at least 1")
@@ -198,6 +200,7 @@ def _run_info(args: argparse.Namespace, st: _Setup, total: int) -> Dict[str, Any
         "mode": "exhaustive" if args.sample is None else ("random" if not st.domain.finite else "sample"),
         "cases": total,
         "batch": st.batch,
+        "jobs": runner.current_jobs(),
         "domainSize": st.domain.size(),
         "seed": None if args.sample is None else args.seed,
         "observe": st.domain.observe,
@@ -550,6 +553,10 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--baseline", metavar="REPORT",
                    help="a report from an earlier check: failures in it (same input, same answers) are known "
                         "and do not fail this run")
+    p.add_argument("--jobs", type=int, metavar="N",
+                   help=f'run up to N copies of a subject at once on runs of {runner.MIN_CHUNK * 2}+ cases '
+                        f'(default: the config\'s "jobs", else {runner.DEFAULT_JOBS}, from the CPU count; '
+                        '1 runs one at a time)')
     p.add_argument("--fail-fast", action="store_true",
                    help="stop at the first implementation that fails, without shrinking "
                         "(for running smh check as the test command of a mutation tool)")
@@ -585,6 +592,10 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--observe", metavar="FIELDS",
                    help="compare these output fields (comma-separated) instead of the domain's \"observe\"")
     p.add_argument("--timeout", type=float, help="seconds the unmutated check may take")
+    p.add_argument("--jobs", type=int, metavar="N",
+                   help=f'run up to N copies of a subject at once on runs of {runner.MIN_CHUNK * 2}+ cases '
+                        f'(default: the config\'s "jobs", else {runner.DEFAULT_JOBS}, from the CPU count; '
+                        '1 runs one at a time)')
     p.add_argument("--batch", type=int, metavar="N",
                    help=f"send cases to the subjects N at a time (default {DEFAULT_BATCH})")
     add_sampling(p)

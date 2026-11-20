@@ -99,6 +99,62 @@ class RobustnessTest(unittest.TestCase):
                                 '"timeout" must be a positive number')
 
 
+class ParallelTest(unittest.TestCase):
+    """Large runs go to several copies of a subject at once."""
+
+    IMPL = ("import json, os, sys\n"
+            "with open(sys.argv[1], 'a') as f: f.write(str(os.getpid()) + '\\n')\n"
+            "for l in sys.stdin:\n"
+            "    c = json.loads(l); x = c['input']['x']\n"
+            "    if x == 777 and len(sys.argv) > 2: sys.exit(3)\n"
+            "    print(json.dumps({'id': c['id'], 'output': {'y': x * 2}}))\n")
+
+    def run_check(self, *args, crash=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+                json.dump({"fields": {"x": {"int": [0, 1999]}}, "observe": ["y"]}, f)
+            with open(os.path.join(tmp, "impl.py"), "w", encoding="utf-8") as f:
+                f.write(self.IMPL)
+            crash_arg = " crash" if crash else ""
+            config = write_config(tmp, {"domain": "domain.json", "semantics": "python3 impl.py model.pids",
+                                        "implementations": {"impl": f"python3 impl.py impl.pids{crash_arg}"}})
+            result = smh("check", config, *args)
+            pids_file = os.path.join(tmp, "impl.pids")
+            pids = set()
+            if os.path.exists(pids_file):
+                with open(pids_file, encoding="utf-8") as f:
+                    pids = set(f.read().split())
+        return result, pids
+
+    def test_chunks(self):
+        from smh.runner import MIN_CHUNK, chunks
+        cases = list(range(10 * MIN_CHUNK + 3))
+        parts = chunks(cases, 4)
+        self.assertEqual(len(parts), 4)
+        self.assertEqual(sum(parts, []), cases)
+        self.assertEqual(len(chunks(cases[:2 * MIN_CHUNK - 1], 8)), 1)   # too few cases to split
+        self.assertEqual(len(chunks(cases, 1)), 1)
+
+    def test_runs_are_split_and_merged(self):
+        result, pids = self.run_check("--jobs", "4")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("on all 2000 cases", result.stdout)
+        self.assertEqual(len(pids), 4)
+        result, pids = self.run_check("--jobs", "1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(pids), 1)
+
+    def test_crash_in_one_chunk_names_the_case(self):
+        result, _ = self.run_check("--jobs", "4", crash=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('it crashes on case 777: {"x": 777}', result.stderr)
+
+    def test_jobs_must_be_positive(self):
+        result, _ = self.run_check("--jobs", "0")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('"jobs" must be a positive integer', result.stderr)
+
+
 class UnicodeLinesTest(unittest.TestCase):
     def test_line_separators_inside_strings(self):
         # U+2028 and U+0085 are line breaks for str.splitlines() and readline, not for the protocol.

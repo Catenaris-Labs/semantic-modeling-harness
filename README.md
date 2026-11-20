@@ -69,7 +69,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 | `smh mutate <config> --source <file>[:lines]` | Measure how strong a check is: how many small changes to the code it catches. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
 
-Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays small however large the domain is: a 2-million-case check peaks at about 150 MB. Each batch starts each subject again, so a subject with a slow start (one that compiles code, say) benefits from larger batches. An exhaustive run over more than a million cases prints a note suggesting `--sample`.
+Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays small however large the domain is: a 2-million-case check peaks at about 150 MB. Each batch starts each subject again, so a subject with a slow start (one that compiles code, say) benefits from larger batches. An exhaustive run over more than a million cases prints a note suggesting `--sample`. Runs of 500 cases or more are split among several copies of each subject running at once (`--jobs N`, by default the number of CPUs up to 8), so subjects must not share files or other state between runs.
 
 `check` and `enumerate` both accept `--sample N --seed S`: when the domain is too large, check only N cases. The same seed always picks the same cases. `check` also takes `--semantics`, `--judge` and `--domain` to replace the config's entries for one run, for example to check a variant of the model.
 
