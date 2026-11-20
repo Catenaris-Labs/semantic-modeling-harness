@@ -1,0 +1,8 @@
+{
+  "domain": "domain.clustered.json",
+  "semantics": "python3 semantics.py",
+  "implementations": {
+    "javascript-two-pass": "node probe.js",
+    "javascript-one-pass": "node probe.js --one-pass"
+  }
+}

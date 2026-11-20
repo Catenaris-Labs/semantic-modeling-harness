@@ -1,6 +1,6 @@
 {
   "fields": {
-    "steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+    "steps": {"list": {"of": {"union": {"encoding": "external", "cases": {
       "push": {"x": {"int": [0, 9]}},
       "pop": {}
     }}}}}

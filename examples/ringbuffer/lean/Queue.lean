@@ -13,17 +13,12 @@ namespace Queue
 
 def capacity : Nat := 3
 
+-- The domain's union uses "encoding": "external", which is the format
+-- `deriving FromJson` reads: {"push": {"x": 3}} and "pop".
 inductive Op where
   | push (x : Nat)
   | pop
-  deriving DecidableEq, Repr
-
-instance : FromJson Op where
-  fromJson? j := do
-    match ← j.getObjValAs? String "op" with
-    | "push" => return .push (← j.getObjValAs? Nat "x")
-    | "pop" => return .pop
-    | other => throw s!"unknown op {other}"
+  deriving DecidableEq, Repr, FromJson
 
 structure Input where
   steps : List Op

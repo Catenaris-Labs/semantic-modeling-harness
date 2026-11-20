@@ -101,7 +101,7 @@ jobs:
           for d in examples/*/lean; do (cd "$d" && lake build); done
       - name: Check that no proof is left as sorry
         run: |
-          if grep -rn --include='*.lean' -w sorry lean examples; then
+          if grep -rn --include='*.lean' --exclude-dir=.lake -w sorry lean examples tests; then
             echo "a proof is left as sorry"; exit 1
           fi
       - name: Lean tests

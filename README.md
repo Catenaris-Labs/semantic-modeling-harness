@@ -77,7 +77,7 @@ Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays sma
 
 You need three things:
 
-1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `optional`, `list`, `string`, `record` and `union`; see [docs/protocol.md](docs/protocol.md). Combinations the code is not meant to accept are excluded by a precondition (see below).
+1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `float`, `optional`, `list`, `string`, `record` and `union`; see [docs/protocol.md](docs/protocol.md). Combinations the code is not meant to accept are excluded by a precondition (see below).
 2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be a Lean semantic model built with the `Smh` library (see below), or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see the next section).
 3. **Implementations**: one or more commands in the same format that call the real code.
 
@@ -212,7 +212,7 @@ python3 -m smh check examples/ringbuffer/smh.buggy.json
 ```
 precondition: kept 1000 of 1114 inputs; 878 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
 MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
-  input          {"steps": [{"op": "push", "x": 0}, {"op": "pop"}, {"op": "push", "x": 0}, {"op": "pop"}]}
+  input          {"steps": [{"push": {"x": 0}}, "pop", {"push": {"x": 0}}, "pop"]}
                  (shrunk from case 40; the original is in --report)
   semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
   implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
@@ -235,6 +235,23 @@ ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 k
 ```
 
 This is what lets `smh check` run in a project's CI while known bugs are open, and lets `smh mutate` measure a check on an implementation that has them: with `--baseline`, the unchanged code passes, and a mutant counts as detected only by new failures. Differences in the baseline that no longer occur are noted.
+
+## Floating point
+
+Doubles get their own domain type, `{"float": {"min": a, "max": b, "special": true}}`: random values mixed with the boundary values where languages and algorithms part ways (±0, subnormals, the largest double, 2^53, 0.1). With `"special": true`, NaN and ±∞ are drawn too; JSON has no such values, so they travel as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, which Python's `float()`, JavaScript's `Number()` and Lean all read. Since floating-point results rarely match to the last bit, an observed field can have a tolerance: `"tolerance": {"variance": {"rel": 1e-9}}`.
+
+`examples/variance` checks population variance. The semantic model computes it exactly with fractions and rounds once. A two-pass JavaScript implementation agrees within the tolerance (without it, 792 of 1000 cases differ in the last bits). A one-pass `E[x²] - E[x]²` version agrees on uniformly random doubles, which are spread too widely to cancel, and is caught by a domain of clustered values near 10^9:
+
+```
+MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
+  input          {"xs": [1000000000.0, 1000000000.5]}
+  semantics      {"variance": 0.0625}
+  implementation {"variance": 0}
+```
+
+The same check against Python 3.9.6's `statistics.pvariance` (`smh.stdlib.json --sample 3000 --seed 3`) finds it failing with `AssertionError: negative sum of square deviations` on subnormal inputs, shrunk to `{"xs": [5e-324, 0.0]}`.
+
+In Lean, `Smh.F64` reads and writes doubles exactly (Lean's own `ToJson Float` rounds 0.30000000000000004 to 0.3), and the variance model computes on the exact rationals the doubles stand for.
 
 ## Lean semantic models
 
@@ -338,13 +355,13 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - Tracking source spans and detecting changes.
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
 - Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.
-- Five examples, `gate`, `dispatch`, `approvals`, `preview` and `ringbuffer`, plus end-to-end tests.
+- Doubles with boundary values and per-field tolerances; exact doubles in Lean (`Smh.F64`).
+- Six examples, `gate`, `dispatch`, `approvals`, `preview`, `ringbuffer` and `variance`, plus end-to-end tests.
 
 **Limits**
 - **No static extraction from source.** An agent (or a person) reads the code and writes the model, guided by the skill; the harness then checks it. Nothing parses the code under test.
 - **Shrinking is greedy.** It changes one thing at a time, so it can stop at an input that is small but not the smallest (for example when two fields must shrink together).
 - **Sequences are replayed one at a time from a fresh state.** Concurrency and interleavings are not explored.
-- **Lean enumerations need hand-written `FromJson` instances** that read JSON strings (see `examples/gate/lean/Gate.lean`).
 
 ## License
 

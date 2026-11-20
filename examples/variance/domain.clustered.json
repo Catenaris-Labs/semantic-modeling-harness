@@ -1,0 +1,7 @@
+{
+  "fields": {
+    "xs": {"list": {"of": {"enum": [1000000000.0, 1000000000.5, 1000000001.0, 1000000001.5]}, "maxLen": 4}}
+  },
+  "observe": ["variance"],
+  "tolerance": {"variance": {"rel": 1e-9, "abs": 1e-9}}
+}

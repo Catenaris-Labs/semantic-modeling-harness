@@ -1,0 +1,7 @@
+{
+  "fields": {
+    "xs": {"list": {"of": {"float": {"min": -1e9, "max": 1e9}}, "maxLen": 20}}
+  },
+  "observe": ["variance"],
+  "tolerance": {"variance": {"rel": 1e-9, "abs": 1e-9}}
+}

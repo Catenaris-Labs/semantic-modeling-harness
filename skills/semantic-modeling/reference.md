@@ -74,10 +74,14 @@ zero-width space, `中`, `😀`). They never contain separators such as `/` or
 `.`. With an `alphabet`, characters come only from it (no built-in boundary
 characters), and a character repeated in the alphabet is drawn more often in
 random cases; enumeration lists each string once.
+| `{"float": {"min": a, "max": b, "special": false}}` | doubles, random only; boundary values mixed in (±0, subnormals, the largest double, 2^53, 0.1, ...); with `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (read them with `float()` / `Number()`) |
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
-| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; `weights` (optional, default 1 each) only changes how often a case is drawn in random cases |
+| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; with `"encoding": "external"`, `{"push": {"x": ...}}` or `"pop"` (Lean's derived format); `weights` (optional, default 1 each) only changes how often a case is drawn in random cases |
 
-The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...], "steps": name}`.
+The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...], "steps": name, "tolerance": {field: tol}}`.
+`tolerance` (optional) makes numbers in an observed field (nested ones too)
+need only be close: `{"rel": 1e-9, "abs": 1e-12}`, or a number for an absolute
+tolerance.
 `observe` may be omitted when only a judge is used. `steps` (optional) names
 the list field holding a sequence of operations, which a precondition can
 repair.
@@ -206,7 +210,9 @@ infinite domain). Each result also has `mismatchCount` and `rejectionCount`
 
 ## Comparison
 
-Comparison is strict JSON equality on the observed fields: `true` differs from
+Comparison is strict JSON equality on the observed fields (within any
+per-field `tolerance` for numbers; a non-finite double equals its string
+form, e.g. `NaN` and `"NaN"`): `true` differs from
 `1`, a missing field differs from `null`, `1` equals `1.0`. Two `error`
 answers agree.
 
@@ -284,6 +290,20 @@ instance (i : Input) (o : Output) : Decidable (Spec i o) := by unfold Spec; infe
 def main : IO Unit := Smh.serveSpec Spec
 ```
 
+JSON for Lean types:
+
+- Enums: `deriving FromJson, ToJson` reads and writes constructors without
+  arguments as strings (`"allow"`), what an smh `enum` sends.
+- Unions: give the domain's union `"encoding": "external"`; then
+  `deriving FromJson` on `inductive Op | push (x : Nat) | pop` reads
+  `{"push": {"x": 3}}` and `"pop"` directly.
+- Doubles: use `Smh.F64` (`structure Output where v : Smh.F64 deriving ToJson`),
+  not `Float`: Lean's own `ToJson Float` rounds (0.30000000000000004 → 0.3,
+  5e-324 → 0). `Smh.F64` is exact both ways; NaN and ±∞ are the strings above;
+  `-0.0` is written as 0.
+- A model whose specified answer is a failure: `Smh.serveExcept f` with
+  `f : Input → Except String Output`.
+
 Precondition, for a state machine (`size` is the state):
 
 ```lean
@@ -343,7 +363,8 @@ Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 | `examples/dispatch` | judge mode: several correct answers; a Lean `Spec` judge (`smh.lean.json`) |
 | `examples/approvals` | stateful sequences of unbounded length, shrinking |
 | `examples/preview` | unbounded strings and integers; a UTF-16 bug found and shrunk |
-| `examples/ringbuffer` | a precondition repairing push/pop sequences; a wrap-around bug; Lean model and precondition (`lean/`, `smh.lean.json`) |
+| `examples/ringbuffer` | a precondition repairing push/pop sequences; a wrap-around bug; external union encoding with Lean `deriving`; Lean model and precondition (`lean/`, `smh.lean.json`) |
+| `examples/variance` | doubles and a per-field tolerance; a one-pass variance caught on clustered data; a Lean model with exact rationals and `Smh.F64`; `smh.stdlib.json` finds Python 3.9's `statistics.pvariance` failing on subnormals |
 
 # Detailed guidance
 
@@ -377,6 +398,11 @@ The workflow in `SKILL.md` points here as "→ G: section".
   names (to tell which one an operation acted on), and the boundary characters
   you want: an alphabet replaces the built-in ones. A character repeated in
   the alphabet is drawn more often; enumeration is unchanged.
+- **Doubles.** Use `{"float": {...}}` for numeric inputs; add `"special": true`
+  when the code should handle NaN and infinities. Give float outputs a
+  `tolerance` unless the specification fixes every bit. Uniform random
+  doubles rarely trigger cancellation or overflow; for those, add a domain of
+  clustered values (an `enum` of nearby large numbers) or of extremes.
 - **Check the distribution.** Run `smh enumerate domain.json --sample 1000` and
   count how often the patterns your rules are about occur (a `..` that cancels
   a name, a pop after a wrap-around). If only a few percent, bias the alphabet,
@@ -438,6 +464,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
   not use `@[implemented_by]`, `@[extern]` or `partial` in the model.
 - Lean's `Nat`/`Int` never overflow: for fixed-width code use
   `UInt32`/`Int32`-style types or bound the domain, and say which.
+- Floating point: specify the exact result (convert doubles to `Rat`, compute,
+  round once at the end, as in `examples/variance/lean`) rather than another
+  floating-point algorithm, and compare with a `tolerance`; read and write
+  doubles as `Smh.F64`.
 - Several correct answers, or a spec saying what an answer must satisfy: write
   a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
   `Smh.serveJudge` for reasons. Unique answers go in `observe` against

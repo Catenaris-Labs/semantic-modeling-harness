@@ -46,7 +46,8 @@
 按 JSON 的值比较，不沿用某种语言的宽松相等：
 
 - `true` 和 `1`、`false` 和 `0` 不相等。
-- 数字按数值比较，`1` 和 `1.0` 相等；两个 `NaN` 也算相等。
+- 数字按数值比较，`1` 和 `1.0` 相等；两个 `NaN` 也算相等；非有限的浮点数和它的字符串形式（`"NaN"`、`"Infinity"`、`"-Infinity"`）相等。
+- 输入空间文件可以按字段设置容差：`"tolerance": {"variance": {"rel": 1e-9, "abs": 1e-12}}`（只写一个数表示绝对容差）。该字段里（包括嵌套的列表和对象中）的数字只需在容差内接近。
 - 没写某个 `observe` 字段，和把它写成 `null` 不相等。
 
 ## “出错”怎么比较
@@ -134,8 +135,9 @@
 | `{"optional": T}` | `null`，或 T 的任何取值 |
 | `{"list": {"of": T, "maxLen": 2}}` | 元素取自 T 的列表；可加 `minLen`；不写 `maxLen` 表示长度无界 |
 | `{"string": {"alphabet": "ab", "maxLen": 3}}` | 字符串；可加 `minLen`。不写 `alphabet` 时用常见字符加边界字符，不写 `maxLen` 时长度无界 |
+| `{"float": {"min": a, "max": b, "special": false}}` | 双精度浮点数，只做随机生成（无限）；会混入边界值：±0、次正规数、最大值、2^53、0.1 等。`"special": true` 时还会出现 NaN 和 ±∞，以字符串 `"NaN"`、`"Infinity"`、`"-Infinity"` 发送（JSON 没有这些值；Python 的 `float()`、JS 的 `Number()`、Lean 都能读） |
 | `{"record": {"x": T1, "y": T2}}` | 各字段取值的所有组合 |
-| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` 或 `{"op": "pop"}`；`tag` 默认为 `"tag"`；可加 `"weights": {"pop": 0.2}`，只影响随机用例里各分支出现的频率 |
+| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` 或 `{"op": "pop"}`；`tag` 默认为 `"tag"`；`"encoding": "external"` 时改为 `{"push": {"x": ...}}` 和 `"pop"`，即 Lean `deriving FromJson` 的格式；可加 `"weights": {"pop": 0.2}`，只影响随机用例里各分支出现的频率 |
 
 **有限的输入空间**：每个字段都只有有限个取值（`string` 需要同时写 `alphabet` 和 `maxLen`）。这时可以穷举，第 n 个用例永远是同一个输入。`smh count` 会告诉你一共有多少种。
 

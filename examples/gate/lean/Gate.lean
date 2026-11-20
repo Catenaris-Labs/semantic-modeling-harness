@@ -10,26 +10,15 @@ open Lean
 
 namespace Gate
 
+-- `deriving FromJson` reads constructors without arguments from the JSON
+-- strings "allow", "deny", ..., exactly what an smh `enum` sends.
 inductive Decision where
   | allow | deny | ask
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, FromJson
 
 inductive Approval where
   | granted | rejected
-  deriving DecidableEq, Repr
-
-instance : FromJson Decision where
-  fromJson?
-    | "allow" => .ok .allow
-    | "deny" => .ok .deny
-    | "ask" => .ok .ask
-    | j => .error s!"not a decision: {j.compress}"
-
-instance : FromJson Approval where
-  fromJson?
-    | "granted" => .ok .granted
-    | "rejected" => .ok .rejected
-    | j => .error s!"not an approval: {j.compress}"
+  deriving DecidableEq, Repr, FromJson
 
 structure Input where
   decision : Decision

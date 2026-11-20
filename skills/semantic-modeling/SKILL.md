@@ -57,7 +57,7 @@ stubbed dependencies. Start small and finite, so the check is exhaustive; then
 widen to unbounded types for random cases with boundary values and shrinking.
 Choose string alphabets from the input's structure, and check that random
 cases reach the structures your rules are about. List the compared output
-fields in `observe`.
+fields in `observe`, with a `tolerance` for floating-point results.
 - **Stateful code:** a `steps` list of a `union` of operations, replayed from a
   fresh state per case, one output per step; a step's specified error is that
   step's output (`{"error": "ValueError"}`).
@@ -82,7 +82,7 @@ instead of crashing, reads to end of input and exits 0. → reference: Probe tem
 ### 5. Write the semantic model
 Prefer Lean: computable definitions served by the `Smh` library
 (`Smh.serve`; `Smh.serveSpec` for a decidable spec as a judge;
-`Smh.servePrecondition`). The definition you prove theorems about must be the
+`Smh.servePrecondition`). Derive JSON instances; use `Smh.F64` for doubles. The definition you prove theorems about must be the
 one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
 integers. List any `sorry` in the report. A short reference model in another
 language is a stepping stone, later checked against the Lean one. → G: Lean models

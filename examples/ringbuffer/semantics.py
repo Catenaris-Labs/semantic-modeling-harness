@@ -9,6 +9,8 @@ Rules:
     oldest item.
 
 The output has one entry per step: {} for a push, {"value": x} for a pop.
+Steps use the domain's "external" encoding, Lean's derived JSON format:
+{"push": {"x": 3}} and "pop".
 """
 import json
 import sys
@@ -16,11 +18,16 @@ import sys
 CAPACITY = 3
 
 
+def op_of(step):
+    """("push", {"x": 3}) for {"push": {"x": 3}}, ("pop", {}) for "pop"."""
+    return (step, {}) if isinstance(step, str) else next(iter(step.items()))
+
+
 def first_invalid_step(steps):
     """Index of the first step its precondition forbids, or None."""
     size = 0
     for i, step in enumerate(steps):
-        if step["op"] == "push":
+        if op_of(step)[0] == "push":
             if size == CAPACITY:
                 return i, "push on a full queue"
             size += 1
@@ -34,8 +41,9 @@ def first_invalid_step(steps):
 def replay(steps):
     queue, out = [], []
     for step in steps:
-        if step["op"] == "push":
-            queue.append(step["x"])
+        op, args = op_of(step)
+        if op == "push":
+            queue.append(args["x"])
             out.append({})
         else:
             out.append({"value": queue.pop(0)})

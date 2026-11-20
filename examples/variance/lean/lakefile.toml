@@ -1,0 +1,13 @@
+name = "variance"
+defaultTargets = ["variance-semantics"]
+
+[[require]]
+name = "smh"
+path = "../../../lean"
+
+[[lean_lib]]
+name = "Variance"
+
+[[lean_exe]]
+name = "variance-semantics"
+root = "Main"

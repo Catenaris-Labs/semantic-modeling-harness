@@ -77,7 +77,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 
 需要三样东西：
 
-1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`、`optional`、`list`、`string`、`record`、`union`，详见 [docs/protocol.md](docs/protocol.md)。代码本来就不打算接受的组合，用前置条件排除（见下文）。
+1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`、`float`、`optional`、`list`、`string`、`record`、`union`，详见 [docs/protocol.md](docs/protocol.md)。代码本来就不打算接受的组合，用前置条件排除（见下文）。
 2. **语义模型**：一条命令，按上面的格式读输入、写输出。可以是用 `Smh` 库构建的 Lean 语义模型（见下文），也可以先用别的语言写一个参照版本。如果正确答案不止一个，就换成或者再加上一个**判定器**，见下一节。
 3. **实现**：一条或多条命令，同样的格式，内部调用真实代码。
 
@@ -212,7 +212,7 @@ python3 -m smh check examples/ringbuffer/smh.buggy.json
 ```
 precondition: kept 1000 of 1114 inputs; 878 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
 MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
-  input          {"steps": [{"op": "push", "x": 0}, {"op": "pop"}, {"op": "push", "x": 0}, {"op": "pop"}]}
+  input          {"steps": [{"push": {"x": 0}}, "pop", {"push": {"x": 0}}, "pop"]}
                  (shrunk from case 40; the original is in --report)
   semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
   implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
@@ -235,6 +235,23 @@ ok        javascript-buggy: agrees with the semantic model on all 126 cases (4 k
 ```
 
 有了它，项目在已知 bug 还没修好时也能把 `smh check` 放进 CI；`smh mutate` 也能在有已知 bug 的实现上衡量检查强度：带上 `--baseline` 后，未修改的代码可以通过检查，只有新出现的失败才算杀死变异体。基线里记录、但这次没有出现的差异，工具会提示出来。
+
+## 浮点数
+
+浮点数有专门的类型 `{"float": {"min": a, "max": b, "special": true}}`：随机生成，并混入各种语言和算法容易出分歧的边界值（±0、次正规数、最大的双精度数、2^53、0.1）。`"special": true` 时还会出现 NaN 和 ±∞；JSON 没有这些值，所以它们以字符串 `"NaN"`、`"Infinity"`、`"-Infinity"` 传递，Python 的 `float()`、JavaScript 的 `Number()` 和 Lean 都能直接读。浮点结果很少能精确到最后一位，所以被比较的字段可以设置容差：`"tolerance": {"variance": {"rel": 1e-9}}`。
+
+`examples/variance` 检查总体方差。语义模型用分数精确计算，最后只舍入一次。两遍算法的 JavaScript 实现在容差内一致（去掉容差的话，1000 个用例里有 792 个在最后几位上不同）。一遍算法 `E[x²] - E[x]²` 在均匀随机的数据上都能通过，因为数据太分散，不会发生相消；换成一组聚集在 10^9 附近的数据就会被抓住：
+
+```
+MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
+  input          {"xs": [1000000000.0, 1000000000.5]}
+  semantics      {"variance": 0.0625}
+  implementation {"variance": 0}
+```
+
+同样的检查用在 Python 3.9.6 的 `statistics.pvariance` 上（`smh.stdlib.json --sample 3000 --seed 3`），发现它在次正规数输入上会抛出 `AssertionError: negative sum of square deviations`，最小反例收缩为 `{"xs": [5e-324, 0.0]}`。
+
+在 Lean 里，`Smh.F64` 能精确读写双精度数（Lean 自带的 `ToJson Float` 会把 0.30000000000000004 写成 0.3），方差模型在这些双精度数所代表的精确有理数上计算。
 
 ## Lean 语义模型
 
@@ -338,13 +355,13 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - 源码片段的追踪和变化检测。
 - 前置条件：排除无效输入，逐步修复无效序列，收缩时只尝试有效输入。
 - 已知差异的基线（`--baseline`），用于 CI，以及在有已知 bug 的代码上做变异测试。
-- 五个示例：`gate`、`dispatch`、`approvals`、`preview`、`ringbuffer`，以及端到端测试。
+- 带边界值和按字段容差的浮点数；Lean 里精确的双精度数（`Smh.F64`）。
+- 六个示例：`gate`、`dispatch`、`approvals`、`preview`、`ringbuffer`、`variance`，以及端到端测试。
 
 **局限**
 - **不做源码静态提取。** 由 agent（或人）读代码、按 skill 写模型，工具负责检查。工具本身不解析被测代码。
 - **收缩是贪心的。** 每次只改一处，所以可能停在一个小但不是最小的输入上，比如两个字段必须同时变小的时候。
 - **序列从全新状态逐个重放。** 不探索并发和交错执行。
-- **Lean 里的枚举类型需要手写 `FromJson` 实例**，从 JSON 字符串读取（见 `examples/gate/lean/Gate.lean`）。
 
 ## 许可证
 

@@ -14,8 +14,9 @@ for line in sys.stdin:
     out = []
     try:
         for step in case["input"]["steps"]:
-            if step["op"] == "push":
-                buf.push(step["x"])
+            op, args = (step, {}) if isinstance(step, str) else next(iter(step.items()))
+            if op == "push":
+                buf.push(args["x"])
                 out.append({})
             else:
                 out.append({"value": buf.pop()})

@@ -491,6 +491,71 @@ class BaselineTest(unittest.TestCase):
             self.assertIn("the check kills 5 of 5 valid mutants", result.stdout)
 
 
+class FloatTest(unittest.TestCase):
+    def test_float_domain(self):
+        plain = list(Domain({"fields": {"x": {"float": {}}}}).sample(500, seed=1))
+        xs = [c["input"]["x"] for c in plain]
+        self.assertTrue(all(isinstance(x, float) for x in xs))            # no specials unless asked
+        self.assertIn(5e-324, xs)                                           # boundary values mixed in
+        special = [c["input"]["x"] for c in Domain({"fields": {"x": {"float": {"special": True}}}}).sample(500, seed=1)]
+        self.assertTrue({"NaN", "Infinity", "-Infinity"} & set(x for x in special if isinstance(x, str)))
+        bounded = Domain({"fields": {"x": {"float": {"min": 1.5, "max": 2.5}}}})
+        self.assertTrue(all(1.5 <= c["input"]["x"] <= 2.5 for c in bounded.sample(300, seed=2)))
+        self.assertIsNone(bounded.size())
+        for c in bounded.shrink({"x": 2.25}):
+            self.assertTrue(1.5 <= c["x"] <= 2.25)
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"x": {"float": {"min": 2, "max": 1}}}})
+
+    def test_tolerance(self):
+        from smh.diff import diff
+        d = Domain({"fields": {"n": {"int": [0, 1]}}, "observe": ["v", "k"],
+                    "tolerance": {"v": {"rel": 1e-9}}})
+        cases = [{"id": 0, "input": {"n": 0}}]
+        model = {0: {"id": 0, "output": {"v": [1.0, 3.0], "k": 1.0}}}
+        close = {0: {"id": 0, "output": {"v": [1.0 + 1e-12, 3.0], "k": 1.0}}}
+        far = {0: {"id": 0, "output": {"v": [1.0, 3.1], "k": 1.0}}}
+        untolerated = {0: {"id": 0, "output": {"v": [1.0, 3.0], "k": 1.0 + 1e-12}}}
+        self.assertEqual(diff(cases, model, close, d.observe, d.tolerance), [])
+        self.assertEqual(diff(cases, model, far, d.observe, d.tolerance)[0]["at"], "v[1]")
+        self.assertEqual(diff(cases, model, untolerated, d.observe, d.tolerance)[0]["at"], "k")
+        for bad in ({"v": -1}, {"v": {"rel": "x"}}, {"v": {"ulp": 1}}):
+            with self.assertRaises(DomainError):
+                Domain({"fields": {"n": {"int": [0, 1]}}, "observe": ["v"], "tolerance": bad})
+
+    def test_non_finite_floats_match_their_string_form(self):
+        self.assertTrue(DiffTest.same_values(float("nan"), "NaN"))
+        self.assertTrue(DiffTest.same_values(float("-inf"), "-Infinity"))
+        self.assertFalse(DiffTest.same_values(float("inf"), "-Infinity"))
+        self.assertFalse(DiffTest.same_values(float("nan"), 0.0))
+
+    def test_external_union_encoding(self):
+        d = Domain({"fields": {"s": {"union": {"encoding": "external", "cases": {
+            "push": {"x": {"int": [0, 1]}}, "pop": {}}}}}})
+        self.assertEqual([c["input"]["s"] for c in d.cases()], [{"push": {"x": 0}}, {"push": {"x": 1}}, "pop"])
+        self.assertIn({"s": {"push": {"x": 0}}}, list(d.shrink({"s": {"push": {"x": 1}}})))
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"s": {"union": {"encoding": "sideways", "cases": {"a": {}}}}}})
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_variance_needs_the_tolerance_and_catches_one_pass(self):
+        ok = smh("check", "examples/variance/smh.json")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(ROOT, "examples", "variance", "domain.json"), encoding="utf-8") as f:
+                strict = json.load(f)
+            del strict["tolerance"]
+            path = os.path.join(tmp, "strict.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(strict, f)
+            no_tol = smh("check", "examples/variance/smh.json", "--domain", path)
+        self.assertEqual(no_tol.returncode, 1)     # last-bit rounding differences
+        buggy = smh("check", "examples/variance/smh.buggy.json", "--show", "1")
+        self.assertEqual(buggy.returncode, 1)
+        self.assertIn("ok        javascript-two-pass", buggy.stdout)
+        self.assertIn("MISMATCH  javascript-one-pass: 324 of 341", buggy.stdout)
+
+
 class ReviewFixesTest(unittest.TestCase):
     """Regressions for the code review's findings."""
 
@@ -543,7 +608,7 @@ class ReviewFixesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             domain = os.path.join(tmp, "d.json")
             with open(domain, "w", encoding="utf-8") as f:
-                json.dump({"fields": {"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+                json.dump({"fields": {"steps": {"list": {"of": {"union": {"encoding": "external", "cases": {
                     "push": {"x": {"int": [0, 0]}}, "pop": {}}}}, "minLen": 2, "maxLen": 3}}},
                     "steps": "steps", "observe": ["steps"]}, f)
             small = smh("check", "examples/ringbuffer/smh.json", "--domain", domain, "--batch", "1")
@@ -636,7 +701,7 @@ class LargeDomainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             domain = os.path.join(tmp, "finite.json")
             with open(domain, "w", encoding="utf-8") as f:
-                json.dump({"fields": {"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+                json.dump({"fields": {"steps": {"list": {"of": {"union": {"encoding": "external", "cases": {
                     "push": {"x": {"int": [0, 2]}}, "pop": {}}}}, "maxLen": 6}}},
                     "steps": "steps", "observe": ["steps"]}, f)
             result = smh("check", "examples/ringbuffer/smh.json", "--domain", domain, "--batch", "1000")
@@ -719,9 +784,11 @@ class UnboundedStringTest(unittest.TestCase):
 class LeanTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for example in ("gate", "dispatch", "ringbuffer"):
-            build = subprocess.run([LAKE, "build"], cwd=os.path.join(ROOT, "examples", example, "lean"),
+        for folder in ("examples/gate/lean", "examples/dispatch/lean", "examples/ringbuffer/lean",
+                       "examples/variance/lean", "tests/lean_f64"):
+            build = subprocess.run([LAKE, "build"], cwd=os.path.join(ROOT, folder),
                                    capture_output=True, text=True)
+            example = folder
             if build.returncode != 0:
                 raise AssertionError(f"lake build failed for {example}:\n{build.stdout}{build.stderr}")
 
@@ -745,6 +812,22 @@ class LeanTest(unittest.TestCase):
         python = smh("check", "examples/ringbuffer/smh.json")
         stats = [line for line in lean.stdout.splitlines() if line.startswith("precondition:")]
         self.assertEqual(stats, [line for line in python.stdout.splitlines() if line.startswith("precondition:")])
+
+    def test_f64_travels_exactly(self):
+        # Strict comparison, no tolerance: every double must come back bit for bit.
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+                json.dump({"fields": {"x": {"float": {"special": True}}}, "observe": ["x"]}, f)
+            echo = os.path.join(ROOT, "tests", "lean_f64", ".lake", "build", "bin", "f64-echo")
+            config = write_config(tmp, {"domain": "domain.json", "semantics": echo, "implementations": {
+                "python": "python3 -c \"import json,sys\nfor l in sys.stdin:\n c=json.loads(l); print(json.dumps({'id': c['id'], 'output': c['input']}))\""}})
+            result = smh("check", config, "--sample", "3000")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_lean_variance_with_exact_rationals(self):
+        result = smh("check", "examples/variance/smh.lean.json", "--sample", "2000", "--seed", "1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ok        python-reference-model", result.stdout)
 
     def test_lean_spec_judge_accepts_correct_and_rejects_buggy(self):
         self.assertEqual(smh("check", "examples/dispatch/smh.lean.json").returncode, 0)
@@ -1039,7 +1122,7 @@ class PreconditionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             domain = os.path.join(tmp, "finite.json")
             with open(domain, "w", encoding="utf-8") as f:
-                json.dump({"fields": {"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+                json.dump({"fields": {"steps": {"list": {"of": {"union": {"encoding": "external", "cases": {
                     "push": {"x": {"int": [0, 2]}}, "pop": {}}}}, "maxLen": 6}}},
                     "steps": "steps", "observe": ["steps"]}, f)
             result = smh("check", "examples/ringbuffer/smh.json", "--domain", domain)
@@ -1056,7 +1139,8 @@ class PreconditionTest(unittest.TestCase):
             with open(report, encoding="utf-8") as f:
                 mismatches = json.load(f)["results"]["buggy"]["mismatches"]
         shrunk = min((m["shrunk"] for m in mismatches if "shrunk" in m), key=lambda m: len(m["input"]["steps"]))
-        self.assertEqual([s["op"] for s in shrunk["input"]["steps"]], ["push", "pop", "push", "pop"])
+        ops = [s if isinstance(s, str) else next(iter(s)) for s in shrunk["input"]["steps"]]
+        self.assertEqual(ops, ["push", "pop", "push", "pop"])
         self.assertEqual(shrunk["at"], "steps[3].value")
 
 

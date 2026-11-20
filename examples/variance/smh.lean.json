@@ -1,0 +1,8 @@
+{
+  "domain": "domain.json",
+  "semantics": "lean/.lake/build/bin/variance-semantics",
+  "implementations": {
+    "python-reference-model": "python3 semantics.py",
+    "javascript-two-pass": "node probe.js"
+  }
+}

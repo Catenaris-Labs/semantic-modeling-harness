@@ -34,7 +34,7 @@ import itertools
 import json
 import random
 import sys
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
 class DomainError(ValueError):
@@ -151,6 +151,80 @@ class Int(Type):
         for c in (target, target + d // 2, value - (1 if d > 0 else -1)):
             if c not in seen and self._inside(c) and abs(c - target) < abs(d):
                 seen.add(c)
+                yield c
+
+
+# Doubles where languages and algorithms part ways: signed zero, the smallest
+# subnormal and normal numbers, the largest double, the edge of exact integers,
+# decimals with no exact binary form, and values that cancel or round badly.
+_FLOAT_EDGES = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 0.1, 0.2, 0.3, 1 / 3, 2 / 3, 1e-300, -1e-300,
+                5e-324, -5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, -1.7976931348623157e308,
+                2.0 ** 53, 2.0 ** 53 + 2, -(2.0 ** 53), 1e16, 1e-16, 1e8 + 0.1, 123.456, -7.25]
+# How non-finite doubles travel: JSON has no NaN or infinity, and these strings
+# are what Lean writes and what float() / Number() read.
+SPECIAL_FLOATS = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
+
+
+class Float(Type):
+    """IEEE doubles: {"float": {"min": a, "max": b, "special": false}}. Always infinite.
+
+    With "special": true, NaN and the infinities are drawn too, as the strings
+    "NaN", "Infinity" and "-Infinity".
+    """
+
+    def __init__(self, arg: Any):
+        if not isinstance(arg, dict):
+            raise DomainError('float needs an object, e.g. {} or {"min": 0, "max": 1, "special": true}')
+        self.lo, self.hi = arg.get("min"), arg.get("max")
+        for b in (self.lo, self.hi):
+            if b is not None and (isinstance(b, bool) or not isinstance(b, (int, float))):
+                raise DomainError(f"float bounds must be numbers or null, got {arg!r}")
+        if self.lo is not None and self.hi is not None and self.lo > self.hi:
+            raise DomainError(f"float range is empty: {arg!r}")
+        self.special = bool(arg.get("special", False))
+        self.edges: List[Any] = [e for e in _FLOAT_EDGES + [x for x in (self.lo, self.hi) if x is not None]
+                                 if self._inside(e)]
+        if self.special:
+            self.edges += list(SPECIAL_FLOATS)
+
+    def _inside(self, v: float) -> bool:
+        return (self.lo is None or v >= self.lo) and (self.hi is None or v <= self.hi)
+
+    def count(self): return None
+
+    def random(self, rng, size):
+        if self.edges and rng.random() < 0.25:
+            return rng.choice(self.edges)
+        if self.lo is not None and self.hi is not None:
+            return rng.uniform(self.lo, self.hi)
+        if rng.random() < 0.3:
+            v = float(rng.randint(-max(size, 1), max(size, 1)))            # integral values
+        else:
+            v = rng.uniform(-1, 1) * 10.0 ** rng.randint(-8, max(2, size // 3))
+        if self.lo is not None:
+            v = self.lo + abs(v)
+        elif self.hi is not None:
+            v = self.hi - abs(v)
+        return v
+
+    def smallest(self):
+        if self._inside(0.0):
+            return 0.0
+        return float(self.lo if self.lo is not None and self.lo > 0 else self.hi)
+
+    def shrink(self, value):
+        target = self.smallest()
+        if isinstance(value, str):          # NaN or an infinity: try a plain number instead
+            yield target
+            return
+        seen = {repr(value)}
+        candidates = [target, float(round(value)), value / 2, round(value, 1), round(value, 3)]
+        if value != 0:
+            candidates.append(float(int(value)))
+        for c in candidates:
+            c = float(c)
+            if repr(c) not in seen and self._inside(c) and abs(c - target) <= abs(value - target):
+                seen.add(repr(c))
                 yield c
 
 
@@ -304,18 +378,23 @@ class Record(Type):
 class Union(Type):
     """A tagged union: {"union": {"tag": "op", "cases": {"push": {...fields}, "pop": {}}}}.
 
-    Values look like {"op": "push", ...fields}. Lists of unions describe
-    sequences of operations, for stateful checks.
+    Values look like {"op": "push", ...fields}. With "encoding": "external"
+    they look like {"push": {...fields}}, or just "pop" for a case without
+    fields: the format Lean's `deriving FromJson, ToJson` uses. Lists of
+    unions describe sequences of operations, for stateful checks.
     """
 
     def __init__(self, arg: Dict[str, Any]):
         if not isinstance(arg, dict) or not isinstance(arg.get("cases"), dict) or not arg["cases"]:
-            raise DomainError('union needs {"cases": {"name": {fields}, ...}} and optionally "tag" and "weights"')
+            raise DomainError('union needs {"cases": {"name": {fields}, ...}} and optionally "tag", "encoding" and "weights"')
         self.tag = arg.get("tag", "tag")
+        self.encoding = arg.get("encoding", "internal")
+        if self.encoding not in ("internal", "external"):
+            raise DomainError(f'union "encoding" must be "internal" or "external", got {self.encoding!r}')
         self.names = list(arg["cases"])
         self.cases = [Record(arg["cases"][n]) for n in self.names]
         for n, rec in zip(self.names, self.cases):
-            if self.tag in rec.names:
+            if self.encoding == "internal" and self.tag in rec.names:
                 raise DomainError(f'union case {n!r} has a field named like the tag {self.tag!r}')
         # How often each case is drawn in random cases (default 1 each); enumeration ignores it.
         weights = arg.get("weights")
@@ -328,8 +407,18 @@ class Union(Type):
                 raise DomainError(f"union weights must be non-negative numbers, not all zero: {weights!r}")
             self.weights = [float(w) for w in ws]
 
-    def _wrap(self, i: int, fields: Dict[str, Any]) -> Dict[str, Any]:
+    def _wrap(self, i: int, fields: Dict[str, Any]) -> Any:
+        if self.encoding == "external":
+            return self.names[i] if not self.cases[i].names else {self.names[i]: fields}
         return {self.tag: self.names[i], **fields}
+
+    def _unwrap(self, value: Any) -> Tuple[int, Dict[str, Any]]:
+        if self.encoding == "external":
+            if isinstance(value, str):
+                return self.names.index(value), {}
+            (name, fields), = value.items()
+            return self.names.index(name), fields
+        return self.names.index(value[self.tag]), {k: v for k, v in value.items() if k != self.tag}
 
     def count(self):
         counts = [c.count() for c in self.cases]
@@ -352,10 +441,9 @@ class Union(Type):
     def smallest(self): return self._wrap(0, self.cases[0].smallest())
 
     def shrink(self, value):
-        i = self.names.index(value[self.tag])
+        i, fields = self._unwrap(value)
         for j in range(i):
             yield self._wrap(j, self.cases[j].smallest())
-        fields = {k: v for k, v in value.items() if k != self.tag}
         for smaller in self.cases[i].shrink(fields):
             yield self._wrap(i, smaller)
 
@@ -376,6 +464,8 @@ def parse(spec: Any) -> Type:
         return List_(arg)
     if kind == "string":
         return String(arg)
+    if kind == "float":
+        return Float(arg)
     if kind == "record":
         return Record(arg)
     if kind == "union":
@@ -407,6 +497,15 @@ class Domain:
         # Output fields the semantic model is compared on. A domain checked
         # only by a judge may leave this out.
         self.observe: List[str] = list(observe)
+        # Per observed field: how close numbers must be, as (absolute, relative).
+        self.tolerance: Dict[str, Tuple[float, float]] = {}
+        for name, t in (raw.get("tolerance") or {}).items():
+            if isinstance(t, (int, float)) and not isinstance(t, bool):
+                t = {"abs": t}
+            if not isinstance(t, dict) or not set(t) <= {"abs", "rel"} or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in t.values()):
+                raise DomainError(f'tolerance for {name!r} must be a number or {{"abs": a, "rel": r}}, got {t!r}')
+            self.tolerance[name] = (float(t.get("abs", 0.0)), float(t.get("rel", 0.0)))
         # The field holding a sequence of operations, if any: a precondition
         # can name a step of it that is not allowed, and smh drops that step.
         self.steps: Optional[str] = raw.get("steps")

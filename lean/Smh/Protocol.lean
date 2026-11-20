@@ -5,10 +5,12 @@ The definitions you prove things about are the ones that run: `serve` only
 wraps them in the line-by-line JSON protocol (docs/protocol.md).
 
   * `Smh.serve f`         compute mode: answer each input with `f input`.
+  * `Smh.serveExcept f`   compute mode where `f input` may be a specified error.
   * `Smh.serveJudge j`    judge mode: `j input output` is none to accept,
                           or some reason to reject.
   * `Smh.serveSpec Spec`  judge mode for a decidable specification: accept
                           exactly when `Spec input output` holds.
+  * `Smh.F64`             a double that travels through JSON exactly.
   * `Smh.servePrecondition pre`  which inputs are valid: `pre input` is none,
                           or the reason it is not valid and, for a sequence of
                           steps, the first step that is not allowed.
@@ -47,6 +49,16 @@ def serve {α β : Type} [FromJson α] [ToJson β] (f : α → β) : IO Unit :=
     let id ← field msg "id"
     let input ← decode α "input" (← field msg "input")
     return Json.mkObj [("id", id), ("output", toJson (f input))]
+
+/-- Compute mode for a model with specified failures: `f input` is `.error msg`
+when the specification says the code fails on that input. -/
+def serveExcept {α β : Type} [FromJson α] [ToJson β] (f : α → Except String β) : IO Unit :=
+  serveLines fun msg => do
+    let id ← field msg "id"
+    let input ← decode α "input" (← field msg "input")
+    return match f input with
+      | .ok out => Json.mkObj [("id", id), ("output", toJson out)]
+      | .error e => Json.mkObj [("id", id), ("error", e)]
 
 /-- Judge mode. The implementation's output is decoded as `β`; an output that
 does not decode, or an implementation error, is rejected with a reason. -/
@@ -102,5 +114,49 @@ where
       match allowed s op with
       | some reason => some { reason, step := some k }
       | none => go (next s op) rest (k + 1)
+
+/-! Doubles that travel through JSON exactly.
+
+Lean's own `ToJson Float` rounds to a few digits (0.30000000000000004 comes
+out as 0.3, 5e-324 as 0), so a model computing with `Float` would differ from
+any implementation. `Smh.F64` writes the exact value instead: every finite
+double is m · 2^e, which is a finite decimal. Reading uses Lean's own
+parser, which is exact. NaN and the infinities travel as the strings "NaN",
+"Infinity" and "-Infinity". The sign of -0.0 is lost (it is written as 0).
+-/
+
+/-- The exact decimal of a finite double, from its bits. -/
+def floatToJson (x : Float) : Json :=
+  if x.isNaN then "NaN"
+  else if x.isInf then (if x > 0 then "Infinity" else "-Infinity")
+  else
+    let bits := x.toBits.toNat
+    let negative := bits >>> 63 == 1
+    let expField := (bits >>> 52) % 2048
+    let frac := bits % 2 ^ 52
+    -- value = m * 2^e
+    let (m, e) : Nat × Int :=
+      if expField == 0 then (frac, -1074) else (frac + 2 ^ 52, (expField : Int) - 1075)
+    let signed (n : Nat) : Int := if negative then -(n : Int) else n
+    -- Lean prints a zero mantissa with an exponent as "0.e-k", which is not JSON.
+    if m == 0 then Json.num ⟨0, 0⟩
+    else if e ≥ 0 then
+      Json.num ⟨signed (m * 2 ^ e.toNat), 0⟩
+    else
+      -- m * 2^-k = m * 5^k / 10^k
+      let k := (-e).toNat
+      Json.num ⟨signed (m * 5 ^ k), k⟩
+
+/-- A double whose JSON form is exact: use it for float fields of inputs and outputs. -/
+structure F64 where
+  val : Float
+  deriving Inhabited, Repr
+
+instance : ToJson F64 := ⟨fun f => floatToJson f.val⟩
+instance : FromJson F64 := ⟨fun j => do
+  let x : Float ← fromJson? j
+  return ⟨x⟩⟩
+instance : Coe Float F64 := ⟨fun x => ⟨x⟩⟩
+instance : Coe F64 Float := ⟨fun f => f.val⟩
 
 end Smh
