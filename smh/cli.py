@@ -663,7 +663,7 @@ def main(argv: List[str] = None) -> int:
                         '1 runs one at a time)')
     p.add_argument("--fail-fast", action="store_true",
                    help="stop at the first implementation that fails, without shrinking "
-                        "(for running smh check as the test command of a mutation tool)")
+                        "(for quick runs in CI)")
     add_sampling(p)
     p.set_defaults(func=cmd_check)
 

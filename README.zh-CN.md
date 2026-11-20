@@ -29,7 +29,7 @@
 
 ## 快速开始
 
-需要 Python 3.9 以上，没有第三方依赖。例子另外用到 `node` 和 `cc`，Lean 的例子需要 Lean 4。
+支持 macOS 和 Linux（不支持 Windows）。需要 Python 3.9 以上，没有第三方依赖。例子另外用到 `node` 和 `cc`，Lean 的例子需要 Lean 4。
 
 ```bash
 python3 -m smh check examples/gate/smh.json
@@ -352,8 +352,6 @@ mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
 - `--min-score PERCENT` 让得分低于阈值时退出码为 1；`--report` 记录每个变异体、它的结果、杀死它的输入以及可达性诊断。
 - 每个被抓住的手写 bug 都会附上一个能显示它的输入；在随机用例里，这个输入会被收缩，通常就是可以直接写进报告的最小例子（`--no-shrink` 关闭，`--shrink-all` 让自动生成的变异体也收缩）。
 
-**成熟的变异测试工具。** 想要基于语法树的、更丰富的变异，可以用各语言自己的变异测试工具，把 `smh check` 作为它的测试：mutmut 或 cosmic-ray（Python）、Stryker（JavaScript/TypeScript）、PIT（Java）、cargo-mutants（Rust）。把测试命令设为 `smh check smh.json --only NAME --fail-fast`，或者在测试套件里写一个调用它的测试；`--fail-fast` 会在第一个失败的实现处停下，并跳过收缩。具体写法见 [skills/semantic-modeling/reference.md](skills/semantic-modeling/reference.md)。
-
 ## 追踪源码变化
 
 语义模型是照着某个版本的源码写的。源码一改，语义模型可能就过时了。`trace.json` 记录每个语义模型定义对应哪个文件的哪几行：
@@ -368,6 +366,20 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 ```
 
 只用到文件路径、行号和文本指纹，所以对任何语言都适用。如果只是在片段上方插入了几行，`check` 会报"移动"而不是"改动"，`pin` 会记下新的行号。文本有改动的片段，不加 `--force` 就不会重新记录，所以重新 pin 不会悄悄宣称语义模型已经重读过。
+
+## 范围
+
+smh 用来做什么，以及刻意不做什么：
+
+- **用户。** 以 agent 为主：由 skill 主导工作流程，命令输出和报告都按 agent 便于阅读和归类来设计。人可以读 README，所有命令也都能手动运行。
+- **被测代码。** 任何语言都可以接入协议。Python、JavaScript/TypeScript 和 C 有完整支持：有探针模板和示例，变异测试有语法检查和等价检测。其他语言用 `--build` 和手写的 bug 补丁。
+- **语义模型。** 用 Lean 写：`Smh` 库只有 Lean 版本，基于 Lean 4.36 和核心库（不用 Mathlib）。用其他语言写的模型也能接入 smh，但没有库支持，也没有证明。
+- **行为。** 函数，以及从全新状态重放的状态机。时间、随机数、外部服务等依赖，由探针用输入里给定的值替换。不在范围内：并发和交错执行、性能、真实的 I/O 和网络、内存安全（C 代码越界读到碰巧正确的值，看起来就是对的）。
+- **数据。** 输入和输出都是 JSON 值。二进制数据用 base64 或字节值列表表示；同一个对象在两处出现（别名）以及循环引用都无法表达。
+- **规模。** 一次检查一个函数、一个类或一个模块的接口，不面向整个服务或系统。
+- **变异测试。** Python、JavaScript 和 C 有内置的自动变异；其他语言用手写的 bug 补丁和 `--build`。
+- **Agent。** Claude Code，以插件或 skill 的形式。其他 agent 可以把 `skills/semantic-modeling/` 当普通 Markdown 读，但没有测试过。
+- **平台。** macOS 和 Linux，Python 3.9 以上。
 
 ## 现在有什么，没有什么
 
@@ -390,6 +402,7 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - **不做源码静态提取。** 由 agent（或人）读代码、按 skill 写模型，工具负责检查。工具本身不解析被测代码。
 - **收缩是贪心的。** 每次只改一处，所以可能停在一个小但不是最小的输入上，比如两个字段必须同时变小的时候。
 - **序列从全新状态逐个重放。** 不探索并发和交错执行。
+- **只支持 macOS 和 Linux。** 命令按 POSIX shell 的规则拆分，变异测试会创建目录链接、用 fork 启动工作进程，例子里调用的是 `python3`；这些都没有为 Windows 做过适配。
 
 ## 许可证
 

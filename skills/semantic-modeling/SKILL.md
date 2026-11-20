@@ -51,8 +51,11 @@ into the folder, and the plugin's folder changes with every update. Check
 ## Workflow
 
 ### 1. Scope and write the rules
-Pick one unit with a clear boundary (a function, a class, an API, a state
-machine) and list its inputs, outputs and external dependencies. Read the
+Pick one unit with a clear boundary (a function, a class, a module's
+interface, a state machine) and list its inputs, outputs and external
+dependencies. smh compares JSON answers of functions and of state machines
+replayed from fresh state; concurrency, performance, real I/O and memory
+safety are outside what it can check: say so rather than stretch it. Read the
 docs, tests and standards **before** the code, and write numbered rules (R1,
 R2, ...). Then read the code for missed inputs and edge cases. (When you must
 touch the code earlier, say to copy it for a probe, search for just the lines

@@ -17,7 +17,8 @@ pip install git+https://github.com/Lizn-zn/semantic-modeling-harness
 ```
 
 or, from a checkout, `pip install -e <checkout>`, run `<checkout>/bin/smh`, or
-run `python3 -m smh` from the checkout. Python 3.9+, no dependencies.
+run `python3 -m smh` from the checkout. Python 3.9+, no dependencies; macOS
+and Linux (not Windows).
 
 Lean models depend on the `Smh` library in the repository's `lean/` folder.
 In the model's `lakefile.toml`:
@@ -185,28 +186,6 @@ check on each. The check must pass on the unchanged code first.
 - Files are edited in place and restored; a leftover `FILE.smh-mutate-backup`
   means an interrupted run. Each mutant may take 10x the unmutated run (at
   least 5 s).
-
-### With a language's own mutation tool
-
-These tools make syntax-aware mutants and run a test command per mutant; let
-that command be the smh check. Any non-zero exit (1 mismatches, 2 crash or
-error) counts as killed. The recipes below were not tried here; check your
-tool's documentation for the exact option names.
-
-- **A test in your suite** (works with any tool that runs your tests, e.g.
-  mutmut, PIT, cargo-mutants):
-
-  ```python
-  # test_semantics.py
-  import subprocess
-  def test_agrees_with_semantic_model():
-      assert subprocess.run(["python3", "-m", "smh", "check", "smh.json",
-                             "--only", "python", "--fail-fast"]).returncode == 0
-  ```
-
-- **Stryker** (JavaScript/TypeScript): the command test runner,
-  `{"testRunner": "command", "commandRunner": {"command": "python3 -m smh check smh.json --only javascript --fail-fast"}, "mutate": ["src/**/*.js"]}`.
-- **cosmic-ray** (Python): `test-command = "python3 -m smh check smh.json --only python --fail-fast"`.
 
 ## Baseline
 
@@ -470,6 +449,9 @@ The workflow in `SKILL.md` points here as "→ G: section".
   names (to tell which one an operation acted on), and the boundary characters
   you want: an alphabet replaces the built-in ones. A character repeated in
   the alphabet is drawn more often; enumeration is unchanged.
+- **Binary data** travels as JSON: a base64 string or a list of byte values
+  (`{"list": {"of": {"int": [0, 255]}}}`, which shrinks well), decoded by the
+  probe and the model alike.
 - **Text with a fixed shape** (dates, versions, addresses): one alphabet
   rarely produces a valid one. Send the parts as separate fields (each with
   its own alphabet, valid and invalid values) and have the probe and the

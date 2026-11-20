@@ -29,7 +29,7 @@ Anything that can read a line of JSON and write a line of JSON can be plugged in
 
 ## Quick start
 
-Requires Python 3.9 or later, with no third-party dependencies. The examples also use `node` and `cc`, and the Lean examples use Lean 4.
+Runs on macOS and Linux (Windows is not supported). Requires Python 3.9 or later, with no third-party dependencies. The examples also use `node` and `cc`, and the Lean examples use Lean 4.
 
 ```bash
 python3 -m smh check examples/gate/smh.json
@@ -352,8 +352,6 @@ The gate's domain has at most two guards, so a bug that ignores the third cannot
 - `--min-score PERCENT` makes the exit code 1 below a threshold; `--report` writes every mutant, its outcome, an input that killed it, and the reach diagnosis.
 - Each hand-written bug that is caught is printed with an input that shows it; among random cases that input is shrunk, so it is usually the minimal example to report (`--no-shrink` to skip, `--shrink-all` to shrink for generated mutants too).
 
-**Mature mutation tools.** For richer, syntax-tree-based mutants, use your language's mutation tool with `smh check` as its test: mutmut or cosmic-ray (Python), Stryker (JavaScript/TypeScript), PIT (Java), cargo-mutants (Rust). Give it `smh check smh.json --only NAME --fail-fast` as the test command, or wrap that in one test of your suite; `--fail-fast` stops at the first failing implementation and skips shrinking. Recipes are in [skills/semantic-modeling/reference.md](skills/semantic-modeling/reference.md).
-
 ## Tracking source changes
 
 A semantic model is written from one version of the source. When the source changes, the model may be out of date. `trace.json` records which lines of which file each semantic model definition corresponds to:
@@ -368,6 +366,20 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # lat
 ```
 
 Only file paths, line numbers and text hashes are used, so this works for any language. When lines are inserted above a span, `check` reports it as moved, not changed, and `pin` records the new lines. A span whose text changed is not re-pinned unless `--force` is given, so pinning never silently claims the model was re-read.
+
+## Scope
+
+What smh is for, and what it deliberately is not:
+
+- **Users.** Agents first: the skill drives the work, and output and reports are made to be read and classified by an agent. People can read the README and run every command by hand.
+- **Code under test.** Any language can speak the protocol. Python, JavaScript/TypeScript and C get full support: probe templates, examples, and syntax and equivalence checks in mutation testing. Other languages use `--build` and hand-written bug patches.
+- **Semantic models.** Lean is the language for models: the `Smh` library is Lean-only, on Lean 4.36 with the core library (no Mathlib). A model in another language works with smh, but without a library or proofs.
+- **Behavior.** Functions, and state machines replayed from a fresh state. Time, randomness and outside services become inputs the probe fills in. Out of scope: concurrency and interleavings, performance, real I/O and networks, and memory safety (a C read past an array that happens to give the right value looks correct).
+- **Data.** Inputs and outputs are JSON values. Binary data travels as base64 or a list of byte values; objects shared between two places (aliasing) and cycles cannot be expressed.
+- **Size.** One function, class or module interface at a time; not whole services or systems.
+- **Mutation testing.** Built-in mutants for Python, JavaScript and C; other languages through hand-written patches and `--build`.
+- **Agents.** Claude Code, as a plugin or a skill. Other agents can read `skills/semantic-modeling/` as plain Markdown, untested.
+- **Platforms.** macOS and Linux, Python 3.9 or later.
 
 ## What exists and what does not
 
@@ -390,6 +402,7 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - **No static extraction from source.** An agent (or a person) reads the code and writes the model, guided by the skill; the harness then checks it. Nothing parses the code under test.
 - **Shrinking is greedy.** It changes one thing at a time, so it can stop at an input that is small but not the smallest (for example when two fields must shrink together).
 - **Sequences are replayed one at a time from a fresh state.** Concurrency and interleavings are not explored.
+- **macOS and Linux only.** Commands are split with POSIX shell rules, mutation testing links directories and forks workers, and the examples call `python3`; none of this is set up for Windows.
 
 ## License
 
