@@ -66,6 +66,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 | `smh count <domain>` | How many cases the input domain has, or `infinite`. |
 | `smh enumerate <domain>` | Print every case, one per line. |
 | `smh check <config>` | Check each implementation against the semantic model and/or the judge, and report disagreements. |
+| `smh mutate <config> --source <file>[:lines]` | Measure how strong a check is: how many small changes to the code it catches. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
 
 `check` and `enumerate` both accept `--sample N --seed S`: when the domain is too large, check only N cases. The same seed always picks the same cases. `check` also takes `--semantics`, `--judge` and `--domain` to replace the config's entries for one run, for example to check a variant of the model.
@@ -212,6 +213,29 @@ To use it with Claude Code, copy or link the folder into a skills directory:
 ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 ```
 
+## How strong is a check?
+
+A check that passes may mean the code is right, or that the check could not have noticed it being wrong: the domain never reaches the input that matters, `observe` leaves out the field that changes, or the judge accepts too much. `smh mutate` measures this. It makes many small changes to the implementation's source, one at a time (`<` to `<=`, `and` to `or`, `true` to `false`, a constant plus one, a negation dropped, a call or assignment deleted), and runs the check on each. A change the check fails on is *killed*; one it passes *survives*, and shows a change the check cannot see.
+
+```bash
+python3 -m smh mutate examples/gate/smh.json --impl c --source examples/gate/impl_c/gate.c:8-20
+```
+
+```
+SURVIVED  examples/gate/impl_c/gate.c:16:26  < to <=
+  - for (size_t i = 0; i < guard_count; i++) {
+  + for (size_t i = 0; i <= guard_count; i++) {
+mutants   c: the check kills 10 of 11 (91%) on all 126 cases
+```
+
+The survivor is real: it reads one element past the array, which happens to be `false`, so no output changes. Output comparison cannot see memory errors; building the probe with a sanitizer would. The Python and JavaScript gates score 100%. With a domain where `hasAgent` is always true, the JavaScript gate's `||` to `&&` mutant survives, pointing straight at the field the domain never varies.
+
+- The check must pass on the unmodified implementation first.
+- Source files are changed in place and always restored. A backup sits next to each file while mutating; if a run is killed, the next one refuses to start until the backup is dealt with.
+- Mutate only code the implementation actually runs (`--source FILE:START-END` limits the lines). If nothing is killed, the tool asks whether the lines run at all.
+- Some survivors change nothing observable (equivalent mutants). Look at each one before widening the check.
+- `--min-score PERCENT` makes the exit code 1 below a threshold; `--report` writes every mutant and its outcome.
+
 ## Tracking source changes
 
 A semantic model is written from one version of the source. When the source changes, the model may be out of date. `trace.json` records which lines of which file each semantic model definition corresponds to:
@@ -233,6 +257,7 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - Finite domains, enumerated in full or sampled; infinite domains, generated at random with boundary values.
 - Checking implementations against a semantic model (compute mode), and with a judge (judge mode).
 - Shrinking counterexamples found among random cases.
+- Mutation testing (`smh mutate`): how many small changes to the code a check catches.
 - Stateful checks over sequences of operations, with the first differing step reported.
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
 - An agent skill for writing semantic models (`skills/semantic-modeling/`).

@@ -450,6 +450,107 @@ class LeanTest(unittest.TestCase):
         self.assertIn("the judge rejects 11 of 60 answers", python.stdout)
 
 
+class MutantGenerationTest(unittest.TestCase):
+    def test_comments_and_strings_are_not_mutated(self):
+        from smh.mutate import mutants
+        js = "// a < b\nconst s = 'x && y' + \"1 == 2\"\nif (a < b && c) f(1)\n/* true */\n"
+        found = {(m.line, m.operator) for m in mutants("x.js", js)}
+        self.assertNotIn((1, "< to <="), found)          # in a comment
+        self.assertNotIn((2, "&& to ||"), found)          # in a string
+        self.assertNotIn((2, "== to !="), found)          # in a string
+        self.assertIn((2, "+ to -"), found)               # between the strings: code
+        self.assertFalse([f for f in found if f[0] == 4], found)  # block comment
+        self.assertIn((3, "< to <="), found)
+        self.assertIn((3, "&& to ||"), found)
+        self.assertIn((3, "constant + 1"), found)
+        py = '"""a doc with and, or, not, True"""\n# x < y\nif a < b and not c:\n    total += 1\n'
+        found = {(m.line, m.operator) for m in mutants("x.py", py)}
+        self.assertTrue(all(line >= 3 for line, _ in found), found)
+        self.assertIn((3, "and to or"), found)
+        self.assertIn((3, "not dropped"), found)
+        self.assertIn((4, "statement deleted"), found)
+
+    def test_line_range_limits_the_mutants(self):
+        from smh.mutate import mutants
+        text = open(os.path.join(GATE, "impl_python.py"), encoding="utf-8").read()
+        self.assertTrue(all(10 <= m.line <= 15 for m in mutants("impl_python.py", text, (10, 15))))
+
+
+class MutateTest(unittest.TestCase):
+    """smh mutate, run on a copy of the gate example so the repository is never touched."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.gate = os.path.join(self.tmp, "gate")
+        shutil.copytree(GATE, self.gate, ignore=shutil.ignore_patterns("lean", "__pycache__"))
+        self.source = os.path.join(self.gate, "impl_python.py")
+        with open(self.source, encoding="utf-8") as f:
+            self.original = f.read()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def mutate(self, *args):
+        return smh("mutate", os.path.join(self.gate, "smh.json"), "--impl", "python",
+                   "--source", self.source + ":10-23", *args)
+
+    def assertRestored(self):
+        with open(self.source, encoding="utf-8") as f:
+            self.assertEqual(f.read(), self.original)
+        self.assertFalse(os.path.exists(self.source + ".smh-mutate-backup"))
+
+    def test_strong_check_kills_every_mutant(self):
+        report = os.path.join(self.tmp, "mutants.json")
+        result = self.mutate("--report", report, "--min-score", "100")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("the check kills 8 of 8 (100%) on all 126 cases", result.stdout)
+        self.assertRestored()
+        with open(report, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["score"], {"mutants": 8, "killed": 8, "survived": 0, "percent": 100.0})
+        self.assertEqual(data["run"]["implementation"], "python")
+        self.assertTrue(all(m["status"] == "killed" and m["detail"] for m in data["mutants"]))
+
+    def test_blind_domain_lets_a_mutant_survive(self):
+        # hasAgent is always true here, so the check cannot see the hasAgent test change.
+        with open(os.path.join(self.gate, "domain.json"), encoding="utf-8") as f:
+            domain = json.load(f)
+        domain["fields"]["hasAgent"] = {"enum": [True]}
+        blind = os.path.join(self.tmp, "blind.json")
+        with open(blind, "w", encoding="utf-8") as f:
+            json.dump(domain, f)
+        result = self.mutate("--domain", blind, "--min-score", "100")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SURVIVED", result.stdout)
+        self.assertIn("+ if approval is None and not has_agent:", result.stdout)
+        self.assertRestored()
+
+    def test_check_must_pass_before_mutating(self):
+        result = smh("mutate", os.path.join(self.gate, "smh.json"), "--impl", "python", "--source", self.source,
+                     "--semantics", "python3 impl_js/probe.js")
+        self.assertEqual(result.returncode, 2)
+        result = smh("mutate", os.path.join(self.gate, "smh.buggy.json"),
+                     "--source", os.path.join(self.gate, "impl_js", "gate.js"))
+        if shutil.which("node"):
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("does not pass on the unmutated", result.stderr)
+        self.assertRestored()
+
+    def test_interrupted_run_is_detected(self):
+        with open(self.source + ".smh-mutate-backup", "w", encoding="utf-8") as f:
+            f.write(self.original)
+        result = self.mutate()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("an earlier `smh mutate` run was interrupted", result.stderr)
+
+    def test_unexecuted_code_is_flagged(self):
+        # semantics.py is not part of the python implementation: no mutant there can be killed.
+        result = smh("mutate", os.path.join(self.gate, "smh.json"), "--impl", "python",
+                     "--source", os.path.join(self.gate, "semantics.py"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no mutant was killed: are these source lines actually run", result.stdout)
+
+
 class DiffTest(unittest.TestCase):
     def check(self, semantics_out, impl_out):
         cases = [{"id": 0, "input": {}}]

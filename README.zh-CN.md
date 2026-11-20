@@ -66,6 +66,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 | `smh count <domain>` | 输入空间一共有多少种情况，无限时输出 `infinite`。 |
 | `smh enumerate <domain>` | 把所有情况打印出来，每行一个。 |
 | `smh check <config>` | 用语义模型和/或判定器检查各个实现，报告不一致的地方。 |
+| `smh mutate <config> --source <file>[:lines]` | 衡量检查有多强：代码上的小改动能被抓住多少。 |
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
 
 `check` 和 `enumerate` 都支持 `--sample N --seed S`：输入空间太大时只抽查 N 种情况，同一个种子抽到的情况相同。`check` 还可以用 `--semantics`、`--judge`、`--domain` 临时替换配置里的对应项，比如检查模型的某个变体。
@@ -212,6 +213,29 @@ def main : IO Unit := Smh.serve semantics          -- 计算模式
 ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 ```
 
+## 检查有多强？
+
+检查通过，可能是代码真的对，也可能是检查根本发现不了错误：输入空间没覆盖到关键输入，`observe` 漏了会变的字段，或者判定器接受得太宽。`smh mutate` 用来衡量这一点。它对实现的源码逐个做小改动（`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用或赋值），每改一处就跑一遍检查。检查失败了，这个改动就算被“杀死”；检查照样通过，它就“存活”下来，说明检查看不到这种改动。
+
+```bash
+python3 -m smh mutate examples/gate/smh.json --impl c --source examples/gate/impl_c/gate.c:8-20
+```
+
+```
+SURVIVED  examples/gate/impl_c/gate.c:16:26  < to <=
+  - for (size_t i = 0; i < guard_count; i++) {
+  + for (size_t i = 0; i <= guard_count; i++) {
+mutants   c: the check kills 10 of 11 (91%) on all 126 cases
+```
+
+这个存活的改动是真问题：它多读了数组后面的一个元素，碰巧是 `false`，所以输出没变。比较输出看不到内存错误；探针用 sanitizer 编译才能发现。Python 和 JavaScript 版的关卡得分都是 100%。如果换一个 `hasAgent` 永远为真的输入空间，JavaScript 版里 `||` 改成 `&&` 的变异体就会存活，正好指向输入空间里从不变化的那个字段。
+
+- 未修改的实现必须先通过检查。
+- 源码就地修改，结束后一定还原。修改期间每个文件旁边有一份备份；如果运行被强行中断，下次运行会拒绝开始，直到备份被处理。
+- 只对实现真正会执行的代码做变异（`--source FILE:START-END` 可以限定行范围）。一个都没杀死时，工具会提醒你检查这些行到底有没有被执行。
+- 有些存活的变异体并不改变可观察的行为（等价变异体）。扩大检查之前，先逐个看一下。
+- `--min-score PERCENT` 让得分低于阈值时退出码为 1；`--report` 记录每个变异体及其结果。
+
 ## 追踪源码变化
 
 语义模型是照着某个版本的源码写的。源码一改，语义模型可能就过时了。`trace.json` 记录每个语义模型定义对应哪个文件的哪几行：
@@ -233,6 +257,7 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - 有限输入空间的穷举和抽样；无限输入空间的随机生成，带边界值。
 - 语义模型与实现的对照检查（计算模式），以及判定器检查（判定模式）。
 - 随机用例中反例的收缩。
+- 变异测试（`smh mutate`）：衡量检查能抓住多少代码上的小改动。
 - 对操作序列的有状态检查，报告第一个出错的步骤。
 - 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。
 - 写语义模型的 agent skill（`skills/semantic-modeling/`）。

@@ -257,6 +257,25 @@ Break a model that currently **passes** for that implementation (for example
 the agreed variant), so the failure comes only from the broken rule. Breaking
 a model that already fails tells you little: the counts merely shift.
 
+Then measure the check with mutants of the implementation:
+
+```bash
+smh mutate smh.json --impl NAME --source path/to/code.py:START-END --report mutants.json
+```
+
+Point `--source` at the lines the implementation runs for this unit (not the
+probe, not the model). For each survivor, decide and write down:
+
+- **a gap in the check**: the domain never reaches the input that would show
+  it, `observe` misses the field, or the judge is too lenient. Fix the check
+  and run `smh mutate` again;
+- **an equivalent mutant**: the change cannot alter observable behavior (say
+  why), or alters it only through something the harness cannot observe, such
+  as a memory error in C (say so: that is a limit of the check, not a pass).
+
+"No mutant was killed" means the lines are not run by that implementation.
+Report the score, and each survivor with its classification.
+
 ### 10. Report
 
 Tell the user:
@@ -268,7 +287,8 @@ Tell the user:
 - each counterexample with its classification and evidence;
 - differences between implementations, with counts and the smallest examples,
   even when each one documents its own behavior;
-- the check that was shown to fail on a wrong variant;
+- the check that was shown to fail on a wrong variant, and the mutation
+  score with every survivor classified;
 - the questions you would have asked and the readings you chose;
 - what is not covered.
 

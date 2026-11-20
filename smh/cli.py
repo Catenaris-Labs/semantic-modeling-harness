@@ -5,9 +5,10 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List
+import time
+from typing import Any, Dict, List, Tuple
 
-from . import __version__, trace as trace_mod
+from . import __version__, mutate as mutate_mod, trace as trace_mod
 from .check import Checker, size_of
 from .domain import Domain, DomainError
 from .runner import DEFAULT_TIMEOUT, SubjectError
@@ -78,7 +79,11 @@ def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str
         print(f"  ... {len(failures) - len(printed)} more (see --report)")
 
 
-def cmd_check(args: argparse.Namespace) -> int:
+class _Setup(argparse.Namespace):
+    """Everything check and mutate share: the config, domain, cases and checker."""
+
+
+def _setup(args: argparse.Namespace) -> _Setup:
     with open(args.config, encoding="utf-8") as f:
         config = json.load(f)
     for key, override in (("semantics", args.semantics), ("judge", args.judge)):
@@ -90,16 +95,11 @@ def cmd_check(args: argparse.Namespace) -> int:
         raise ValueError(f'{args.config}: needs a "semantics" command, a "judge" command, or both{hint}')
     base = os.path.dirname(os.path.abspath(args.config))
     # --domain is relative to where smh runs; the config's "domain" to the config.
-    domain = Domain.load(os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"]))
+    domain_path = os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"])
+    domain = Domain.load(domain_path)
     if semantics_cmd is not None and not domain.observe:
         raise ValueError('the semantic model is compared on the fields in the domain\'s "observe" list, '
                          'which is empty; list the fields, or use only a "judge"')
-
-    names = args.only or list(config["implementations"])
-    unknown = [n for n in names if n not in config["implementations"]]
-    if unknown:
-        print(f"unknown implementation(s): {', '.join(unknown)}", file=sys.stderr)
-        return 2
 
     if not domain.finite and args.sample is None:
         args.sample = DEFAULT_RANDOM_CASES
@@ -110,13 +110,43 @@ def cmd_check(args: argparse.Namespace) -> int:
         scope = f"{len(cases)} of {domain.size()} cases"
     else:
         scope = f"all {len(cases)} cases"
-    # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
-    shrink = args.sample is not None and not args.no_shrink
 
     timeout = args.timeout if args.timeout is not None else config.get("timeout", DEFAULT_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError(f'"timeout" must be a positive number of seconds, got {timeout!r}')
-    checker = Checker(domain, semantics_cmd, judge_cmd, base, timeout)
+    return _Setup(config=config, base=base, domain_path=domain_path, domain=domain,
+                  semantics_cmd=semantics_cmd, judge_cmd=judge_cmd, cases=cases, scope=scope,
+                  timeout=timeout, checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout))
+
+
+def _run_info(args: argparse.Namespace, st: _Setup) -> Dict[str, Any]:
+    """What was run, so a report stands on its own as evidence of coverage."""
+    return {
+        "smh": __version__,
+        "config": os.path.abspath(args.config),
+        "domain": st.domain_path,
+        "mode": "exhaustive" if args.sample is None else ("random" if not st.domain.finite else "sample"),
+        "cases": len(st.cases),
+        "domainSize": st.domain.size(),
+        "seed": None if args.sample is None else args.seed,
+        "observe": st.domain.observe,
+        "semantics": st.semantics_cmd,
+        "judge": st.judge_cmd,
+        "timeout": st.timeout,
+    }
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    st = _setup(args)
+    config, domain, cases, scope, checker = st.config, st.domain, st.cases, st.scope, st.checker
+    semantics_cmd, judge_cmd = st.semantics_cmd, st.judge_cmd
+    names = args.only or list(config["implementations"])
+    unknown = [n for n in names if n not in config["implementations"]]
+    if unknown:
+        print(f"unknown implementation(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
+    shrink = args.sample is not None and not args.no_shrink
     semantics = checker.run_semantics(cases)
     passed = []
     if semantics_cmd is not None:
@@ -125,21 +155,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         passed.append("the judge accepts every answer")
 
     failed = False
-    # The report says what was checked, so it stands on its own as evidence of coverage.
-    report: Dict[str, Any] = {"run": {
-        "smh": __version__,
-        "config": os.path.abspath(args.config),
-        "domain": os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"]),
-        "mode": "exhaustive" if args.sample is None else ("random" if not domain.finite else "sample"),
-        "cases": len(cases),
-        "domainSize": domain.size(),
-        "seed": None if args.sample is None else args.seed,
-        "observe": domain.observe,
-        "semantics": semantics_cmd,
-        "judge": judge_cmd,
-        "timeout": timeout,
-        "shrink": shrink,
-    }, "results": {}}
+    report: Dict[str, Any] = {"run": {**_run_info(args, st), "shrink": shrink}, "results": {}}
     for name in names:
         impl_cmd = config["implementations"][name]
         mismatches, rejected = checker.run(impl_cmd, cases, semantics)
@@ -165,6 +181,84 @@ def cmd_check(args: argparse.Namespace) -> int:
         with open(args.report, "w", encoding="utf-8") as f:
             f.write(_json(report, indent=2) + "\n")
     return 1 if failed else 0
+
+
+def cmd_mutate(args: argparse.Namespace) -> int:
+    st = _setup(args)
+    impls = st.config["implementations"]
+    if args.impl is None:
+        if len(impls) != 1:
+            raise ValueError(f"the config has {len(impls)} implementations; choose one with --impl")
+        args.impl = next(iter(impls))
+    if args.impl not in impls:
+        raise ValueError(f"unknown implementation {args.impl!r}")
+    impl_cmd = impls[args.impl]
+    sources = [mutate_mod.parse_source(spec) for spec in args.source]
+    for path, _ in sources:
+        if not os.path.isfile(path):
+            raise ValueError(f"source file not found: {path}")
+
+    # The check must pass before mutants can say anything about it.
+    started = time.monotonic()
+    semantics = st.checker.run_semantics(st.cases)
+    mismatches, rejected = st.checker.run(impl_cmd, st.cases, semantics)
+    baseline = time.monotonic() - started
+    if mismatches or rejected:
+        raise ValueError(f"the check does not pass on the unmutated {args.impl!r} "
+                         f"({len(mismatches)} mismatches, {len(rejected)} rejections); "
+                         "fix or classify those first, then measure its strength")
+
+    # A mutant can loop forever (a loop bound pushed past its end), so allow
+    # each one a generous multiple of the unmutated run, not the full timeout.
+    per_mutant = min(st.timeout, max(5.0, 10 * baseline))
+    checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, st.base, per_mutant)
+
+    def outcome() -> Tuple[str, str]:
+        try:
+            m, r = checker.run(impl_cmd, st.cases, semantics, locate=False)
+        except SubjectError as e:
+            return "killed", "the check could not complete: " + str(e).splitlines()[0]
+        if m:
+            return "killed", f"{len(m)} mismatches, e.g. {_json(min(m, key=size_of)['input'])}"
+        if r:
+            return "killed", f"{len(r)} rejections, e.g. {_json(min(r, key=size_of)['input'])}"
+        return "survived", ""
+
+    def progress(k: int, n: int) -> None:
+        if sys.stderr.isatty():
+            print(f"\r  mutant {k + 1}/{n}", end="", file=sys.stderr, flush=True)
+
+    results = mutate_mod.run_mutants(sources, outcome, args.max, progress)
+    if sys.stderr.isatty():
+        print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
+
+    survived = [r for r in results if r["status"] == "survived"]
+    killed = len(results) - len(survived)
+    score = 100.0 * killed / len(results) if results else 100.0
+    for r in survived:
+        print(f'SURVIVED  {r["path"]}:{r["line"]}:{r["column"]}  {r["operator"]}')
+        print(f'  - {str(r["before"]).strip()}')
+        print(f'  + {str(r["after"]).strip()}')
+    if not results:
+        print("no mutants: nothing in the given source lines matches a mutation operator")
+    print(f"mutants   {args.impl}: the check kills {killed} of {len(results)} ({score:.0f}%) on {st.scope}")
+    if results and not killed:
+        print("          no mutant was killed: are these source lines actually run by this implementation?")
+    elif survived:
+        print("          each survivor is a change the check cannot see: widen the domain, observe more,"
+              " or tighten the judge, unless the change does not alter behavior")
+
+    if args.report:
+        report = {"run": {**_run_info(args, st), "implementation": args.impl, "command": impl_cmd,
+                          "sources": args.source, "mutantTimeout": per_mutant},
+                  "score": {"mutants": len(results), "killed": killed, "survived": len(survived),
+                            "percent": round(score, 1)},
+                  "mutants": results}
+        with open(args.report, "w", encoding="utf-8") as f:
+            f.write(_json(report, indent=2) + "\n")
+    if args.min_score is not None and score < args.min_score:
+        return 1
+    return 0
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
@@ -223,6 +317,22 @@ def main(argv: List[str] = None) -> int:
                    help="do not shrink counterexamples found among random cases")
     add_sampling(p)
     p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser("mutate", help="measure how strong a check is: how many small changes to the code it catches")
+    p.add_argument("config")
+    p.add_argument("--impl", metavar="NAME", help="the implementation to mutate (needed when the config has several)")
+    p.add_argument("--source", action="append", required=True, metavar="FILE[:START-END]",
+                   help="a source file of that implementation to mutate, optionally only lines START-END "
+                        "(repeatable; relative to where smh runs). It is changed in place and always restored.")
+    p.add_argument("--max", type=int, help="try at most this many mutants")
+    p.add_argument("--min-score", type=float, metavar="PERCENT", help="exit 1 when fewer mutants are killed")
+    p.add_argument("--report", help="write every mutant and its outcome to this JSON file")
+    p.add_argument("--domain", help='use this domain file instead of the config\'s "domain"')
+    p.add_argument("--semantics", metavar="COMMAND", help="use this semantic model command instead of the config's")
+    p.add_argument("--judge", metavar="COMMAND", help="use this judge command instead of the config's")
+    p.add_argument("--timeout", type=float, help="seconds the unmutated check may take")
+    add_sampling(p)
+    p.set_defaults(func=cmd_mutate)
 
     p = sub.add_parser("trace", help="pin or check the source spans a semantic model was written from")
     p.add_argument("action", choices=["pin", "check"])

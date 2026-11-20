@@ -28,6 +28,7 @@ subDir = "lean"
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
 | `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--semantics CMD] [--judge CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh mutate <config> [--impl NAME] --source FILE[:START-END]... [--max N] [--min-score PCT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing: change the implementation's source one small edit at a time (comparison and logic operators, booleans, constants, negations, deleted calls and assignments; comments and strings untouched), run the check on each, report killed and surviving mutants. The check must pass first. Files are edited in place and restored; a leftover `FILE.smh-mutate-backup` means an interrupted run. Each mutant may take 10x the unmutated run (at least 5 s). |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
 Infinite domains default to 1000 random cases (seed 0), all distinct.
