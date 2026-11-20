@@ -107,6 +107,13 @@ def _setup(args: argparse.Namespace) -> _Setup:
                           ("precondition", args.precondition)):
         if override is not None:
             config[key] = override
+    if not isinstance(config, dict):
+        raise ValueError(f"{args.config}: the config must be a JSON object")
+    if "domain" not in config and not args.domain:
+        raise ValueError(f'{args.config}: needs a "domain" (the domain file, relative to the config)')
+    impls = config.get("implementations")
+    if not isinstance(impls, dict) or not impls:
+        raise ValueError(f'{args.config}: needs "implementations", an object mapping names to commands')
     semantics_cmd, judge_cmd = config.get("semantics"), config.get("judge")
     if semantics_cmd is None and judge_cmd is None:
         hint = ' (the "model" key was renamed to "semantics")' if "model" in config else ""
@@ -123,6 +130,8 @@ def _setup(args: argparse.Namespace) -> _Setup:
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError(f'"timeout" must be a positive number of seconds, got {timeout!r}')
 
+    if args.sample is not None and args.sample < 1:
+        raise ValueError("--sample must be at least 1")
     if not domain.finite and args.sample is None:
         args.sample = DEFAULT_RANDOM_CASES
     if args.batch is not None and args.batch < 1:
@@ -148,9 +157,12 @@ def _setup(args: argparse.Namespace) -> _Setup:
             yield from batches(cases, batch)
 
     def scope(total: int) -> str:
+        # Checking nothing is never a pass.
         if pre is not None and total == 0:
             raise ValueError(f"the precondition accepts none of the {pre_stats.asked} inputs it was asked "
                              "about; check the precondition or the domain")
+        if total == 0:
+            raise ValueError("no cases were checked")
         valid = " valid" if pre is not None else ""
         if not domain.finite:
             return f"{total} random{valid} cases (seed {args.seed})"
@@ -224,7 +236,12 @@ def cmd_check(args: argparse.Namespace) -> int:
             if baseline is not None:
                 mismatches, known_m = baseline.split(name, mismatches, "mismatch")
                 rejected, known_r = baseline.split(name, rejected, "rejection")
-                res["knownCount"] += known_m + known_r
+                res["knownCount"] += len(known_m) + len(known_r)
+                # Kept in the report, so the report can be the next baseline.
+                km = res.setdefault("knownMismatches", [])
+                kr = res.setdefault("knownRejections", [])
+                km.extend(known_m[:MAX_STORED - len(km)])
+                kr.extend(known_r[:MAX_STORED - len(kr)])
             res["mismatchCount"] += len(mismatches)
             res["rejectionCount"] += len(rejected)
             res["mismatches"].extend(mismatches[:MAX_STORED - len(res["mismatches"])])
@@ -253,8 +270,13 @@ def cmd_check(args: argparse.Namespace) -> int:
             for kind, failures in (("mismatch", mismatches), ("rejection", rejected)):
                 if failures:
                     # Shrink a few more than are shown: several often shrink to the same input.
-                    checker.shrink(res["command"], sorted(failures, key=size_of)[:args.show * 3], kind)
-        res["truncated"] = res["mismatchCount"] > len(mismatches) or res["rejectionCount"] > len(rejected)
+                    new_only = ((lambda fs, k, n=name: baseline.split(n, fs, k)[0])
+                                if baseline is not None else None)
+                    checker.shrink(res["command"], sorted(failures, key=size_of)[:args.show * 3], kind,
+                                   new_only=new_only)
+        res["truncated"] = (res["mismatchCount"] > len(mismatches) or res["rejectionCount"] > len(rejected)
+                            or res["knownCount"] > len(res.get("knownMismatches", [])) +
+                            len(res.get("knownRejections", [])))
         known_note = ""
         if baseline is not None:
             gone = baseline.size(name) - res["knownCount"]

@@ -144,8 +144,9 @@ class Precondition:
 def valid_batches(pre: Precondition, cases: Iterable[Dict[str, Any]], batch: int, exhaustive: bool,
                   stats: Stats) -> Iterator[List[Dict[str, Any]]]:
     """The valid cases among `cases` (a finite domain, enumerated or sampled),
-    in batches, keeping their ids. Memory stays bounded for an exhaustive run."""
-    seen: Optional[set] = None if exhaustive else set()
+    in batches, keeping their ids. Memory stays bounded for an exhaustive run:
+    there `seen` only ever holds repaired inputs that fell outside the domain."""
+    seen: set = set()
     for chunk in batches(cases, batch):
         kept = pre.keep(chunk, stats, seen=seen, exhaustive=exhaustive)
         if kept:

@@ -1,6 +1,7 @@
 """Compare what the semantic model predicts with what the code does."""
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Iterable, List, Optional
 
 
@@ -27,6 +28,9 @@ def same(a: Any, b: Any) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        # Python's json reads and writes NaN; two NaN answers agree.
+        if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+            return True
         return a == b
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)

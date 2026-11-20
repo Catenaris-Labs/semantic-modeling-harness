@@ -7,7 +7,9 @@ stop mutation testing, which needs a check that passes.
 
 A baseline is a report from an earlier `smh check --report`. A failure that
 appears in it with the same input and the same answers is known; anything
-else is new. A known input whose answers changed is new too, so a mutant
+else is new. A report written by a run that itself used a baseline lists the
+known failures it saw (`knownMismatches`, `knownRejections`), so it can serve
+as the next baseline. A known input whose answers changed is new too, so a mutant
 that changes behavior on a known-bad input is still detected.
 """
 from __future__ import annotations
@@ -40,16 +42,21 @@ class Baseline:
             if res.get("truncated"):
                 raise ValueError(f"{path}: the results for {name!r} were truncated, so they cannot serve as a "
                                  "baseline; rerun with fewer failures (--sample, --domain) or fix some first")
+            mismatches = res.get("mismatches", []) + res.get("knownMismatches", [])
+            rejections = res.get("rejections", []) + res.get("knownRejections", [])
             self.known[name] = {
-                "mismatch": {signature(m, "mismatch") for m in res.get("mismatches", [])},
-                "rejection": {signature(r, "rejection") for r in res.get("rejections", [])},
+                "mismatch": {signature(m, "mismatch") for m in mismatches},
+                "rejection": {signature(r, "rejection") for r in rejections},
             }
 
-    def split(self, name: str, failures: List[Dict[str, Any]], kind: str) -> Tuple[List[Dict[str, Any]], int]:
-        """(the new failures, how many were known)."""
+    def split(self, name: str, failures: List[Dict[str, Any]],
+              kind: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """(the new failures, the known ones)."""
         known = self.known.get(name, {}).get(kind, set())
-        new = [f for f in failures if signature(f, kind) not in known]
-        return new, len(failures) - len(new)
+        new, old = [], []
+        for f in failures:
+            (old if signature(f, kind) in known else new).append(f)
+        return new, old
 
     def size(self, name: str) -> int:
         k = self.known.get(name, {})

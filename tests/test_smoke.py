@@ -345,7 +345,7 @@ class JudgeTest(unittest.TestCase):
     def test_config_needs_semantics_or_judge(self):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(os.path.join(DISPATCH, "domain.json"), tmp)
-            result = smh("check", write_config(tmp, {"domain": "domain.json", "implementations": {}}))
+            result = smh("check", write_config(tmp, {"domain": "domain.json", "implementations": {"x": "true"}}))
         self.assertEqual(result.returncode, 2)
         self.assertIn('needs a "semantics" command, a "judge" command, or both', result.stderr)
 
@@ -354,7 +354,7 @@ class JudgeTest(unittest.TestCase):
             with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
                 json.dump({"fields": {"x": {"bool": True}}}, f)
             result = smh("check", write_config(tmp, {
-                "domain": "domain.json", "semantics": "python3 -c pass", "implementations": {}}))
+                "domain": "domain.json", "semantics": "python3 -c pass", "implementations": {"x": "true"}}))
         self.assertEqual(result.returncode, 2)
         self.assertIn('"observe" list', result.stderr)
 
@@ -444,6 +444,19 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("4 differences in the baseline did not occur this time", result.stdout)
 
+    def test_report_from_a_baseline_run_is_the_next_baseline(self):
+        second = os.path.join(self.tmp, "second.json")
+        self.assertEqual(smh("check", "examples/gate/smh.buggy.json", "--baseline", self.known,
+                             "--report", second).returncode, 0)
+        with open(second, encoding="utf-8") as f:
+            res = json.load(f)["results"]["javascript-buggy"]
+        self.assertEqual((res["mismatches"], len(res["knownMismatches"])), ([], 4))
+        result = smh("check", "examples/gate/smh.buggy.json", "--baseline", second)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        # Writing the report over the baseline file keeps it usable too.
+        smh("check", "examples/gate/smh.buggy.json", "--baseline", self.known, "--report", self.known)
+        self.assertEqual(smh("check", "examples/gate/smh.buggy.json", "--baseline", self.known).returncode, 0)
+
     def test_truncated_report_cannot_be_a_baseline(self):
         with open(self.known, encoding="utf-8") as f:
             report = json.load(f)
@@ -466,6 +479,68 @@ class BaselineTest(unittest.TestCase):
                          "--baseline", self.known)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("the check kills 5 of 5 valid mutants", result.stdout)
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """Regressions for the code review's findings."""
+
+    def test_zero_or_negative_sample_is_an_error(self):
+        for n in ("0", "-3"):
+            result = smh("check", "examples/gate/smh.json", "--sample", n)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--sample must be at least 1", result.stderr)
+
+    def test_missing_config_keys_are_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = smh("check", write_config(tmp, {"domain": "d.json", "semantics": "x"}))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('needs "implementations"', result.stderr)
+            result = smh("check", write_config(tmp, {"semantics": "x", "implementations": {"a": "b"}}))
+            self.assertIn('needs a "domain"', result.stderr)
+
+    def test_non_utf8_output_is_a_protocol_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(GATE, "domain.json"), tmp)
+            shutil.copy(os.path.join(GATE, "semantics.py"), tmp)
+            with open(os.path.join(tmp, "bad.py"), "w", encoding="utf-8") as f:
+                f.write("import sys\nfor l in sys.stdin:\n    sys.stdout.buffer.write(b'\\xff\\n')\n")
+            config = write_config(tmp, {"domain": "domain.json", "semantics": "python3 semantics.py",
+                                        "implementations": {"bad": "python3 bad.py"}})
+            result = smh("check", config)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("subject 'python3 bad.py' wrote output that is not UTF-8", result.stderr)
+
+    def test_nan_answers_agree(self):
+        self.assertTrue(DiffTest.same_values(float("nan"), float("nan")))
+        self.assertFalse(DiffTest.same_values(float("nan"), 0.0))
+
+    def test_reach_is_unknown_for_lines_that_run_at_load_time(self):
+        from smh.mutate import reach_probe
+        src = "X = 1\n\ndef f(x, n=1):\n    if x:\n        return n\n    return 0\n\nclass C:\n    k = 2\n"
+        self.assertIsNone(reach_probe("m.py", src, 1))      # module level
+        self.assertIsNone(reach_probe("m.py", src, 3))      # def header (default argument)
+        self.assertIsNone(reach_probe("m.py", src, 9))      # class attribute
+        self.assertIsNotNone(reach_probe("m.py", src, 4))   # inside the function
+        self.assertIsNone(reach_probe("g.c", "int k = 1;\nint f(void) {\n    return k;\n}\n", 1))
+
+    def test_mutants_under_preprocessor_conditionals_are_not_called_equivalent(self):
+        from smh.mutate import in_preprocessor_conditional
+        c = "int f(int x) {\n#ifdef FAST\n    return x + 1;\n#endif\n    return x;\n}\n"
+        self.assertEqual([in_preprocessor_conditional(c, n) for n in (1, 3, 5)], [False, True, False])
+
+    def test_out_of_domain_repairs_are_deduplicated_across_batches(self):
+        # minLen 2: a repaired sequence shorter than that is outside the domain and must still be unique.
+        with tempfile.TemporaryDirectory() as tmp:
+            domain = os.path.join(tmp, "d.json")
+            with open(domain, "w", encoding="utf-8") as f:
+                json.dump({"fields": {"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+                    "push": {"x": {"int": [0, 0]}}, "pop": {}}}}, "minLen": 2, "maxLen": 3}}},
+                    "steps": "steps", "observe": ["steps"]}, f)
+            small = smh("check", "examples/ringbuffer/smh.json", "--domain", domain, "--batch", "1")
+            large = smh("check", "examples/ringbuffer/smh.json", "--domain", domain)
+        self.assertEqual(small.returncode, 0, small.stdout + small.stderr)
+        line = lambda r: [l for l in r.stdout.splitlines() if l.startswith("ok")]
+        self.assertEqual(line(small), line(large))
 
 
 class LargeDomainTest(unittest.TestCase):
@@ -543,6 +618,29 @@ class StatefulTest(unittest.TestCase):
         result = smh("check", "examples/approvals/smh.buggy.json", "--fail-fast")
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("shrunk from", result.stdout)
+
+    def test_shrinking_avoids_known_differences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = os.path.join(tmp, "first.json")
+            smh("check", "examples/approvals/smh.buggy.json", "--report", first)
+            with open(first, encoding="utf-8") as f:
+                report = json.load(f)
+            res = report["results"]["counting"]
+            known = min((m["shrunk"] for m in res["mismatches"] if "shrunk" in m),
+                        key=lambda m: len(json.dumps(m["input"])))
+            # Only that smallest counterexample is known.
+            res.update(mismatches=[known], mismatchCount=1, truncated=False)
+            baseline = os.path.join(tmp, "known.json")
+            with open(baseline, "w", encoding="utf-8") as f:
+                json.dump(report, f)
+            second = os.path.join(tmp, "second.json")
+            result = smh("check", "examples/approvals/smh.buggy.json", "--baseline", baseline, "--report", second)
+            self.assertEqual(result.returncode, 1)
+            with open(second, encoding="utf-8") as f:
+                shrunk = [m["shrunk"]["input"] for m in json.load(f)["results"]["counting"]["mismatches"]
+                          if "shrunk" in m]
+        self.assertTrue(shrunk)
+        self.assertNotIn(known["input"], shrunk)
 
     def test_no_shrink(self):
         result = smh("check", "examples/approvals/smh.buggy.json", "--no-shrink")
@@ -913,6 +1011,11 @@ class PreconditionTest(unittest.TestCase):
 
 
 class DiffTest(unittest.TestCase):
+    @staticmethod
+    def same_values(a, b):
+        from smh.diff import same
+        return same(a, b)
+
     def check(self, semantics_out, impl_out):
         cases = [{"id": 0, "input": {}}]
         return diff(cases, {0: {"id": 0, "output": semantics_out}}, {0: {"id": 0, "output": impl_out}}, ["x"])

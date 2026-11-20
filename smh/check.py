@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import judge as judge_mod
 from .diff import diff
@@ -57,15 +57,22 @@ class Checker:
         return mismatches, rejected
 
     def shrink(self, impl_cmd: str, failures: Failures, kind: str,
-               rounds: int = 60, per_input: int = 100) -> None:
+               rounds: int = 60, per_input: int = 100,
+               new_only: Optional[Callable[[Failures, str], Failures]] = None) -> None:
         """Reduce each failure's input while it still fails the same way.
 
         Each round tries up to `per_input` smaller candidates for every input
         still shrinking, in one batch per subject, and keeps the first one
         that still fails. A shrunk counterexample is attached as
-        failure["shrunk"]; the original stays as it was.
+        failure["shrunk"]; the original stays as it was. `new_only` drops
+        failures a baseline already knows, so a new failure never shrinks
+        into a known one.
         """
         pick = 0 if kind == "mismatch" else 1
+
+        def failing(cases: List[Dict[str, Any]]) -> Failures:
+            found = self.run(impl_cmd, cases, locate=False)[pick]
+            return new_only(found, kind) if new_only is not None else found
         current = [f["input"] for f in failures]
         active = list(range(len(failures)))
         for _ in range(rounds):
@@ -94,8 +101,7 @@ class Checker:
             if not batch:
                 break
             try:
-                found = self.run(impl_cmd, [{"id": i, "input": c} for i, c in enumerate(batch)],
-                                 locate=False)[pick]
+                found = failing([{"id": i, "input": c} for i, c in enumerate(batch)])
             except SubjectError:
                 break  # a subject that crashes on a smaller input: keep what we have
             still_failing = {f["id"] for f in found}
@@ -112,7 +118,7 @@ class Checker:
         if not changed:
             return
         try:
-            found = self.run(impl_cmd, [{"id": k, "input": current[k]} for k in changed], locate=False)[pick]
+            found = failing([{"id": k, "input": current[k]} for k in changed])
         except SubjectError:
             return
         for f in found:

@@ -127,7 +127,10 @@ check on each. The check must pass on the unchanged code first.
   (`raise SystemExit(97)`, `process.exit(97);`, `__builtin_trap();`, ...) and
   reruns the check. `reached: false` means no case runs the line. `reached:
   null` means no crash could be inserted there (a declaration, an unsupported
-  language).
+  language, or a line that runs when the module loads: module or class level,
+  a `def` header, a top-level C declaration).
+- In C/C++, a mutant inside `#if`/`#ifdef` is never called equivalent: the
+  equivalence build uses plain flags, which may compile that code out.
 - Files are edited in place and restored; a leftover `FILE.smh-mutate-backup`
   means an interrupted run. Each mutant may take 10x the unmutated run (at
   least 5 s).
@@ -160,8 +163,11 @@ tool's documentation for the exact option names.
 `check`. A failure with the same input and the same answers as one in that
 report is known: it is counted (`knownCount`) but does not fail the run. Any
 other failure is new, including a known input whose answers changed. Known
-differences that no longer occur are noted (`noLongerSeen`). A report whose
-results were truncated cannot be a baseline. With `mutate`, the unchanged
+differences that no longer occur are noted (`noLongerSeen`). A report written
+by a baseline run lists the known failures it saw (`knownMismatches`,
+`knownRejections`), so it can be the next baseline, even written over the
+baseline file itself. A report whose results were truncated cannot be a
+baseline. Shrinking only keeps inputs whose failures are new. With `mutate`, the unchanged
 code must have no new failures, and only new failures detect a mutant.
 
 ## Mutant report

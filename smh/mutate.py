@@ -429,6 +429,9 @@ def reach_probe(path: str, original: str, line: int) -> Optional[str]:
     target = lines[line - 1]
     stripped = target.lstrip()
     indent = target[:len(target) - len(stripped)]
+    if not _inside_function(path, lines, line):
+        # A crash here would run when the module loads, not when a case runs this line.
+        return None
     if stripped.startswith(_CONTINUES):
         # Put it first in the block this line opens.
         nxt = next((l for l in lines[line:] if l.strip()), "")
@@ -437,6 +440,51 @@ def reach_probe(path: str, original: str, line: int) -> Optional[str]:
             return None
         return "\n".join(lines[:line] + [inner + stmt] + lines[line:])
     return "\n".join(lines[:line - 1] + [indent + stmt] + lines[line - 1:])
+
+
+def _inside_function(path: str, lines: List[str], line: int) -> bool:
+    """Is line `line` inside a function body (so it runs per call, not at load time)?
+
+    Python: some enclosing, less indented line is a `def`, and the line is not
+    itself a `def` or `class` header. C-like: the line is indented (top-level
+    lines are declarations and definitions, not statements).
+    """
+    target = lines[line - 1]
+    stripped = target.lstrip()
+    indent = len(target) - len(stripped)
+    if os.path.splitext(path)[1].lower() != ".py":
+        return indent > 0
+    if stripped.startswith(("def ", "async def ", "class ", "@")):
+        return False
+    for prev in reversed(lines[:line - 1]):
+        p = prev.lstrip()
+        if not p or p.startswith("#"):
+            continue
+        p_indent = len(prev) - len(p)
+        if p_indent < indent:
+            if p.startswith(("def ", "async def ")):
+                return True
+            indent = p_indent
+            if indent == 0:
+                return False
+    return False
+
+
+def in_preprocessor_conditional(text: str, line: int) -> bool:
+    """Is line `line` inside #if/#ifdef/#ifndef ... #endif? Such code may be
+    compiled differently by the real build than by the equivalence check."""
+    depth = 0
+    for no, raw in enumerate(text.split("\n"), 1):
+        if no == line:
+            return depth > 0
+        s = raw.strip()
+        if s.startswith("#"):
+            directive = s[1:].lstrip()
+            if directive.startswith(("if", "ifdef", "ifndef")):
+                depth += 1
+            elif directive.startswith("endif"):
+                depth = max(depth - 1, 0)
+    return False
 
 
 # --- running -------------------------------------------------------------------
@@ -489,7 +537,11 @@ def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict
         if invalid is not None:
             return {**record, "status": "invalid", "detail": invalid}
         forms = {p: compiled_form(p, t) for p, t in cand.texts.items()}
-        if all(forms[p] is not None and forms[p] == original_forms[p] for p in cand.texts):
+        # The equivalence build uses plain flags; inside #if blocks the real build may differ.
+        conditional = any(os.path.splitext(p)[1].lower() in _C | _CXX and
+                          in_preprocessor_conditional(guards[p].original, cand.line)
+                          for p in cand.texts)
+        if not conditional and all(forms[p] is not None and forms[p] == original_forms[p] for p in cand.texts):
             return {**record, "status": "equivalent", "detail": "compiles to the same code as the original"}
         outcome = check(False)
     finally:

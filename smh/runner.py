@@ -61,6 +61,10 @@ def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], tim
                               text=True, encoding="utf-8", cwd=cwd, timeout=timeout)
     except FileNotFoundError as e:
         raise SubjectError(f"cannot start subject {command!r}: {e}", "start") from e
+    except UnicodeDecodeError as e:
+        # The protocol is UTF-8; anything else is the subject answering wrongly.
+        raise SubjectError(f"subject {command!r} wrote output that is not UTF-8 "
+                           f"(byte {e.object[e.start:e.start + 1]!r} at position {e.start})", "protocol") from e
     except subprocess.TimeoutExpired as e:
         return _Run(None, _text(e.stdout), _text(e.stderr))
     return _Run(proc.returncode, proc.stdout, proc.stderr)
