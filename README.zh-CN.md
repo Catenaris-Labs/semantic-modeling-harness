@@ -75,7 +75,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 
 需要三样东西：
 
-1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`、`optional`、`list`、`string`、`record`、`union`，详见 [docs/protocol.md](docs/protocol.md)。
+1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`、`optional`、`list`、`string`、`record`、`union`，详见 [docs/protocol.md](docs/protocol.md)。代码本来就不打算接受的组合，用前置条件排除（见下文）。
 2. **语义模型**：一条命令，按上面的格式读输入、写输出。可以是用 `Smh` 库构建的 Lean 语义模型（见下文），也可以先用别的语言写一个参照版本。如果正确答案不止一个，就换成或者再加上一个**判定器**，见下一节。
 3. **实现**：一条或多条命令，同样的格式，内部调用真实代码。
 
@@ -184,6 +184,41 @@ MISMATCH  counting: 181 of 1000 cases differ from the semantic model
   differs at     steps[3].runs
 ```
 
+## 输入约束和前置条件
+
+输入空间里每个字段的取值是相互独立的，但被测代码很少打算接受所有组合：下标必须在列表范围内，`pop` 需要队列非空，`write` 需要文件已经打开。检查这样的输入，只能说明实现拒绝了本来就不该接受的输入；随机生成的操作序列，走不了几步就大多变成无效的了。
+
+**前置条件**规定哪些输入是有效的。它属于规约的一部分，所以和语义模型一样是一个被测对象，通常就是同一个程序加一个参数：
+
+```json
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "precondition": "python3 semantics.py precondition",
+  "implementations": {"ring": "python3 probe.py ring"}
+}
+```
+
+它对每个输入回答 `{"valid": true}` 或 `{"valid": false, "reason": "..."}`。无效的输入不参与检查；随机输入空间里，工具会继续生成，直到有效用例够数。对于操作序列（在输入空间文件里用 `"steps"` 指明哪个字段是序列），回答里可以指出第一个不允许的步骤，`{"valid": false, "step": 3}`：工具删掉这一步再问，直到序列有效。有效的序列原样保留，无效的序列都会被修复成有效的，所以穷举时覆盖的恰好是全部有效序列。收缩时也只会尝试有效的输入。
+
+`examples/ringbuffer` 是一个基于环形缓冲区、容量为 3 的队列：push 需要有空位，pop 需要有元素。有 bug 的版本在 push 时忘了加上头指针，这只有在缓冲区绕回之后才会出错：
+
+```bash
+python3 -m smh check examples/ringbuffer/smh.buggy.json
+```
+
+```
+precondition: kept 1000 of 1114 inputs; 878 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
+MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
+  input          {"steps": [{"op": "push", "x": 0}, {"op": "pop"}, {"op": "push", "x": 0}, {"op": "pop"}]}
+                 (shrunk from case 40; the original is in --report)
+  semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
+  implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
+  differs at     steps[3].value
+```
+
+在 Lean 里，`Smh.servePrecondition` 用来提供前置条件，`Smh.firstForbidden` 用来找出状态机里第一个被禁止的步骤（见 `examples/ringbuffer/lean`，由 `smh.lean.json` 检查）。有效输入不到 10% 时，工具会建议改写输入空间。
+
 ## Lean 语义模型
 
 `lean/` 是一个小的 Lean 库 `Smh`，把 Lean 定义按本工具的协议跑起来。你证明定理用的定义，就是实际执行的定义：
@@ -283,7 +318,8 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。
 - 写语义模型的 agent skill（`skills/semantic-modeling/`）。
 - 源码片段的追踪和变化检测。
-- 四个示例：`gate`、`dispatch`、`approvals`、`preview`，以及端到端测试。
+- 前置条件：排除无效输入，逐步修复无效序列，收缩时只尝试有效输入。
+- 五个示例：`gate`、`dispatch`、`approvals`、`preview`、`ringbuffer`，以及端到端测试。
 
 **局限**
 - **不做源码静态提取。** 由 agent（或人）读代码、按 skill 写模型，工具负责检查。工具本身不解析被测代码。

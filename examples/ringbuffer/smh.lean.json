@@ -1,0 +1,10 @@
+{
+  "domain": "domain.json",
+  "semantics": "lean/.lake/build/bin/queue",
+  "precondition": "lean/.lake/build/bin/queue precondition",
+  "implementations": {
+    "python-reference-model": "python3 semantics.py",
+    "ring": "python3 probe.py ring",
+    "buggy": "python3 probe.py buggy"
+  }
+}

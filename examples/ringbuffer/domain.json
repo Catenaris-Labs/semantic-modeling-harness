@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+      "push": {"x": {"int": [0, 9]}},
+      "pop": {}
+    }}}}}
+  },
+  "steps": "steps",
+  "observe": ["steps"]
+}

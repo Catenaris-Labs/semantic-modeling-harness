@@ -27,7 +27,7 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--semantics CMD] [--judge CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
@@ -42,6 +42,7 @@ Counterexamples found among random cases are shrunk unless `--no-shrink`.
   "domain": "domain.json",
   "semantics": "lean/.lake/build/bin/my-semantics",
   "judge": "python3 judge.py",
+  "precondition": "lean/.lake/build/bin/my-semantics precondition",
   "timeout": 60,
   "implementations": {
     "python": "python3 probe.py",
@@ -75,8 +76,10 @@ random cases; enumeration lists each string once.
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
 | `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}` |
 
-The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...]}`.
-`observe` may be omitted when only a judge is used.
+The domain file: `{"fields": {name: type, ...}, "observe": [output field, ...], "steps": name}`.
+`observe` may be omitted when only a judge is used. `steps` (optional) names
+the list field holding a sequence of operations, which a precondition can
+repair.
 
 ## Protocol
 
@@ -92,6 +95,12 @@ left unanswered.
 
 - semantics and implementations: in `{"id": 7, "input": {...}}`, out
   `{"id": 7, "output": {...}}` or `{"id": 7, "error": "..."}`.
+- precondition: in `{"id": 7, "input": {...}}`, out `{"id": 7, "valid": true}`
+  or `{"id": 7, "valid": false, "reason": "...", "step": 3}` (`step` optional:
+  the first forbidden step of the `steps` field; smh drops it and asks again).
+  Invalid inputs are left out, random domains are generated until enough are
+  valid, shrinking keeps to valid inputs, and the report has
+  `run.preconditionStats`.
 - judge: in `{"id": 7, "input": {...}, "output": {...}}` (or `"error"` instead
   of `"output"` when the implementation failed), out
   `{"id": 7, "verdict": "accept"}` or
@@ -216,6 +225,23 @@ instance (i : Input) (o : Output) : Decidable (Spec i o) := by unfold Spec; infe
 def main : IO Unit := Smh.serveSpec Spec
 ```
 
+Precondition, for a state machine (`size` is the state):
+
+```lean
+def allowed (size : Nat) : Op → Option String
+  | .push _ => if size < 3 then none else some "push on a full queue"
+  | .pop => if size > 0 then none else some "pop on an empty queue"
+
+def precondition (i : Input) : Option Smh.Invalid :=
+  Smh.firstForbidden 0 allowed next i.steps
+
+def main (args : List String) : IO Unit :=
+  match args with
+  | [] => Smh.serve semantics
+  | ["precondition"] => Smh.servePrecondition precondition
+  | _ => throw (IO.userError "usage: model [precondition]")
+```
+
 Variants selected by a command-line argument (one config per variant):
 
 ```lean
@@ -258,3 +284,4 @@ Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 | `examples/dispatch` | judge mode: several correct answers; a Lean `Spec` judge (`smh.lean.json`) |
 | `examples/approvals` | stateful sequences of unbounded length, shrinking |
 | `examples/preview` | unbounded strings and integers; a UTF-16 bug found and shrunk |
+| `examples/ringbuffer` | a precondition repairing push/pop sequences; a wrap-around bug; Lean model and precondition (`lean/`, `smh.lean.json`) |

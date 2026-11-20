@@ -1,0 +1,8 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "precondition": "python3 semantics.py precondition",
+  "implementations": {
+    "buggy": "python3 probe.py buggy"
+  }
+}

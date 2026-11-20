@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(ROOT, "examples", "gate")
 DISPATCH = os.path.join(ROOT, "examples", "dispatch")
 APPROVALS = os.path.join(ROOT, "examples", "approvals")
+RING = os.path.join(ROOT, "examples", "ringbuffer")
 LAKE = shutil.which("lake") or (os.path.expanduser("~/.elan/bin/lake")
                                 if os.path.exists(os.path.expanduser("~/.elan/bin/lake")) else None)
 
@@ -430,7 +431,7 @@ class UnboundedStringTest(unittest.TestCase):
 class LeanTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for example in ("gate", "dispatch"):
+        for example in ("gate", "dispatch", "ringbuffer"):
             build = subprocess.run([LAKE, "build"], cwd=os.path.join(ROOT, "examples", example, "lean"),
                                    capture_output=True, text=True)
             if build.returncode != 0:
@@ -446,6 +447,16 @@ class LeanTest(unittest.TestCase):
         result = smh("check", "examples/gate/smh.lean.buggy.json")
         self.assertEqual(result.returncode, 1)
         self.assertIn("4 of 126 cases differ", result.stdout)
+
+    def test_lean_precondition_matches_the_python_one(self):
+        lean = smh("check", "examples/ringbuffer/smh.lean.json", "--show", "0")
+        self.assertEqual(lean.returncode, 1)
+        self.assertIn("ok        python-reference-model", lean.stdout)
+        self.assertIn("ok        ring", lean.stdout)
+        self.assertIn("MISMATCH  buggy: 700 of 1000", lean.stdout)
+        python = smh("check", "examples/ringbuffer/smh.json")
+        stats = [line for line in lean.stdout.splitlines() if line.startswith("precondition:")]
+        self.assertEqual(stats, [line for line in python.stdout.splitlines() if line.startswith("precondition:")])
 
     def test_lean_spec_judge_accepts_correct_and_rejects_buggy(self):
         self.assertEqual(smh("check", "examples/dispatch/smh.lean.json").returncode, 0)
@@ -636,6 +647,106 @@ class MutateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no case runs this line", result.stdout)
         self.assertNotIn("cases run this line", result.stdout)
+
+
+# An item lookup: index must be inside the list.
+LOOKUP_SEMANTICS = """import json, sys
+pre = sys.argv[1:] == ["precondition"]
+for line in sys.stdin:
+    c = json.loads(line); i = c["input"]
+    if pre:
+        ok = i["index"] < len(i["items"])
+        a = {"id": c["id"], "valid": ok} if ok else {"id": c["id"], "valid": False, "reason": "index out of range"}
+    else:
+        a = {"id": c["id"], "output": {"item": i["items"][i["index"]]}}   # crashes on an invalid input
+    print(json.dumps(a))
+"""
+
+
+class PreconditionTest(unittest.TestCase):
+    def lookup(self, precondition="python3 semantics.py precondition", **domain_changes):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        domain = {"fields": {"items": {"list": {"of": {"int": [0, 2]}, "maxLen": 3}}, "index": {"int": [0, 3]}},
+                  "observe": ["item"], **domain_changes}
+        with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+            json.dump(domain, f)
+        with open(os.path.join(tmp, "semantics.py"), "w", encoding="utf-8") as f:
+            f.write(LOOKUP_SEMANTICS)
+        config = {"domain": "domain.json", "semantics": "python3 semantics.py",
+                  "implementations": {"same": "python3 semantics.py"}}
+        if precondition is not None:
+            config["precondition"] = precondition
+        return smh("check", write_config(tmp, config), "--report", os.path.join(tmp, "r.json")), tmp
+
+    def test_invalid_inputs_are_left_out(self):
+        result, tmp = self.lookup()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # 3^L lists of length L, each with L valid indexes: 3 + 18 + 81 = 102 of 160 inputs.
+        self.assertIn("on all 102 valid cases (of 160)", result.stdout)
+        self.assertIn("kept 102 of 160 inputs", result.stdout)
+        self.assertIn("58 invalid (most often: index out of range, 58x)", result.stdout)
+        with open(os.path.join(tmp, "r.json"), encoding="utf-8") as f:
+            run = json.load(f)["run"]
+        self.assertEqual(run["preconditionStats"]["valid"], 102)
+        self.assertEqual(run["cases"], 102)
+
+    def test_without_the_precondition_the_model_crashes(self):
+        result, _ = self.lookup(precondition=None)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("IndexError", result.stderr)
+
+    def test_random_cases_are_all_valid(self):
+        _, tmp = self.lookup()
+        # Same domain made infinite: unbounded lists and indexes.
+        with open(os.path.join(tmp, "domain.json"), encoding="utf-8") as f:
+            domain = json.load(f)
+        domain["fields"] = {"items": {"list": {"of": {"int": [0, 2]}}}, "index": {"int": [0, None]}}
+        with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+            json.dump(domain, f)
+        result = smh("check", os.path.join(tmp, "smh.json"), "--sample", "300")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("300 random valid cases (seed 0)", result.stdout)
+
+    def test_precondition_must_answer_true_or_false(self):
+        result, _ = self.lookup(precondition="python3 -c \"import json,sys; [print(json.dumps({'id': json.loads(l)['id'], 'valid': 'yes'})) for l in sys.stdin]\"")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('"valid": "yes"', result.stderr)
+
+    def test_rejecting_everything_is_an_error(self):
+        result, _ = self.lookup(precondition="python3 -c \"import json,sys; [print(json.dumps({'id': json.loads(l)['id'], 'valid': False})) for l in sys.stdin]\"")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("accepts none of the 160 inputs", result.stderr)
+
+    def test_steps_must_name_a_list_field(self):
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"n": {"int": [0, 1]}}, "steps": "n"})
+        with self.assertRaises(DomainError):
+            Domain({"fields": {"n": {"int": [0, 1]}}, "steps": "missing"})
+
+    def test_repair_keeps_exactly_the_valid_sequences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            domain = os.path.join(tmp, "finite.json")
+            with open(domain, "w", encoding="utf-8") as f:
+                json.dump({"fields": {"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+                    "push": {"x": {"int": [0, 2]}}, "pop": {}}}}, "maxLen": 6}}},
+                    "steps": "steps", "observe": ["steps"]}, f)
+            result = smh("check", "examples/ringbuffer/smh.json", "--domain", domain)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Counted independently: valid push/pop sequences up to length 6 with capacity 3.
+        self.assertIn("on all 1321 valid cases (of 5461)", result.stdout)
+        self.assertIn("kept 1321 of 5461 inputs", result.stdout)
+
+    def test_ring_buffer_bug_shrinks_to_a_valid_sequence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "r.json")
+            result = smh("check", "examples/ringbuffer/smh.buggy.json", "--report", report)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            with open(report, encoding="utf-8") as f:
+                mismatches = json.load(f)["results"]["buggy"]["mismatches"]
+        shrunk = min((m["shrunk"] for m in mismatches if "shrunk" in m), key=lambda m: len(m["input"]["steps"]))
+        self.assertEqual([s["op"] for s in shrunk["input"]["steps"]], ["push", "pop", "push", "pop"])
+        self.assertEqual(shrunk["at"], "steps[3].value")
 
 
 class DiffTest(unittest.TestCase):

@@ -75,7 +75,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 
 You need three things:
 
-1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `optional`, `list`, `string`, `record` and `union`; see [docs/protocol.md](docs/protocol.md).
+1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `optional`, `list`, `string`, `record` and `union`; see [docs/protocol.md](docs/protocol.md). Combinations the code is not meant to accept are excluded by a precondition (see below).
 2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be a Lean semantic model built with the `Smh` library (see below), or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see the next section).
 3. **Implementations**: one or more commands in the same format that call the real code.
 
@@ -184,6 +184,41 @@ MISMATCH  counting: 181 of 1000 cases differ from the semantic model
   differs at     steps[3].runs
 ```
 
+## Constraints and preconditions
+
+Each field of a domain takes its values independently, but code under test is rarely meant to accept every combination: an index must be inside the list, `pop` needs a non-empty queue, `write` needs an open file. Checking such inputs only shows that the implementation rejects inputs it was never meant to take, and random sequences of operations are mostly invalid after a few steps.
+
+A **precondition** says which inputs are valid. It is part of the specification, so it is a subject like the semantic model, usually the same program with an argument:
+
+```json
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "precondition": "python3 semantics.py precondition",
+  "implementations": {"ring": "python3 probe.py ring"}
+}
+```
+
+It answers each input with `{"valid": true}` or `{"valid": false, "reason": "..."}`. Invalid inputs are left out; for random domains, smh generates more until it has enough valid ones. For a sequence of operations (named by `"steps"` in the domain file), the answer can name the first step that is not allowed, `{"valid": false, "step": 3}`: smh drops that step and asks again, until the sequence is valid. Every valid sequence is kept unchanged and every invalid one is repaired into a valid one, so an exhaustive run covers exactly the valid sequences. Shrinking only proposes valid inputs too.
+
+`examples/ringbuffer` is a queue of capacity 3 built on a ring buffer, where pushing needs room and popping needs an item. The buggy version forgets the head index when pushing, which only matters after the buffer has wrapped:
+
+```bash
+python3 -m smh check examples/ringbuffer/smh.buggy.json
+```
+
+```
+precondition: kept 1000 of 1114 inputs; 878 repaired by dropping steps, 97 repaired into one already kept, 0 invalid
+MISMATCH  buggy: 700 of 1000 cases differ from the semantic model
+  input          {"steps": [{"op": "push", "x": 0}, {"op": "pop"}, {"op": "push", "x": 0}, {"op": "pop"}]}
+                 (shrunk from case 40; the original is in --report)
+  semantics      {"steps": [{}, {"value": 0}, {}, {"value": 0}]}
+  implementation {"steps": [{}, {"value": 0}, {}, {"value": null}]}
+  differs at     steps[3].value
+```
+
+In Lean, `Smh.servePrecondition` serves a precondition, and `Smh.firstForbidden` finds the first forbidden step of a state machine (`examples/ringbuffer/lean`, checked by `smh.lean.json`). If fewer than 10% of inputs are valid, smh suggests reshaping the domain instead.
+
 ## Lean semantic models
 
 `lean/` is a small Lean library, `Smh`, that serves Lean definitions in the harness protocol. The definitions you prove theorems about are the ones that run:
@@ -283,7 +318,8 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
 - An agent skill for writing semantic models (`skills/semantic-modeling/`).
 - Tracking source spans and detecting changes.
-- Four examples, `gate`, `dispatch`, `approvals` and `preview`, plus end-to-end tests.
+- Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
+- Five examples, `gate`, `dispatch`, `approvals`, `preview` and `ringbuffer`, plus end-to-end tests.
 
 **Limits**
 - **No static extraction from source.** An agent (or a person) reads the code and writes the model, guided by the skill; the harness then checks it. Nothing parses the code under test.

@@ -24,8 +24,10 @@ def size_of(failure: Dict[str, Any]) -> Tuple[int, int]:
 
 class Checker:
     def __init__(self, domain: Domain, semantics_cmd: Optional[str], judge_cmd: Optional[str], cwd: str,
-                 timeout: float = DEFAULT_TIMEOUT):
+                 timeout: float = DEFAULT_TIMEOUT, precondition: Optional[Any] = None):
         self.domain = domain
+        # Shrinking only proposes inputs this precondition accepts.
+        self.precondition = precondition
         self.timeout = timeout
         self.semantics_cmd = semantics_cmd
         self.judge_cmd = judge_cmd
@@ -79,6 +81,16 @@ class Checker:
                     owner.append(k)
                     if len(seen) > per_input:
                         break
+            if self.precondition is not None and batch:
+                try:
+                    kept = self.precondition.keep([{"id": i, "input": c} for i, c in enumerate(batch)],
+                                                  locate=False)
+                except SubjectError:
+                    break
+                filtered = [(c["input"], owner[c["id"]]) for c in kept
+                            if _key(c["input"]) != _key(current[owner[c["id"]]])]
+                batch = [c for c, _ in filtered]
+                owner = [k for _, k in filtered]
             if not batch:
                 break
             try:

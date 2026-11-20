@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from . import __version__, mutate as mutate_mod, trace as trace_mod
 from .check import Checker, size_of
+from .precondition import Precondition, valid_cases
 from .domain import Domain, DomainError
 from .runner import DEFAULT_TIMEOUT, SubjectError
 
@@ -88,7 +89,8 @@ class _Setup(argparse.Namespace):
 def _setup(args: argparse.Namespace) -> _Setup:
     with open(args.config, encoding="utf-8") as f:
         config = json.load(f)
-    for key, override in (("semantics", args.semantics), ("judge", args.judge)):
+    for key, override in (("semantics", args.semantics), ("judge", args.judge),
+                          ("precondition", args.precondition)):
         if override is not None:
             config[key] = override
     semantics_cmd, judge_cmd = config.get("semantics"), config.get("judge")
@@ -103,22 +105,36 @@ def _setup(args: argparse.Namespace) -> _Setup:
         raise ValueError('the semantic model is compared on the fields in the domain\'s "observe" list, '
                          'which is empty; list the fields, or use only a "judge"')
 
-    if not domain.finite and args.sample is None:
-        args.sample = DEFAULT_RANDOM_CASES
-    cases = _cases(domain, args)
-    if not domain.finite:
-        scope = f"{len(cases)} random cases (seed {args.seed})"
-    elif args.sample is not None:
-        scope = f"{len(cases)} of {domain.size()} cases"
-    else:
-        scope = f"all {len(cases)} cases"
-
     timeout = args.timeout if args.timeout is not None else config.get("timeout", DEFAULT_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ValueError(f'"timeout" must be a positive number of seconds, got {timeout!r}')
+
+    if not domain.finite and args.sample is None:
+        args.sample = DEFAULT_RANDOM_CASES
+    pre_cmd = config.get("precondition")
+    pre = Precondition(pre_cmd, domain, base, timeout) if pre_cmd is not None else None
+    pre_stats = None
+    if pre is None:
+        cases = _cases(domain, args)
+    elif domain.finite:
+        cases, pre_stats = valid_cases(pre, domain, _cases(domain, args), None, args.seed)
+    else:
+        cases, pre_stats = valid_cases(pre, domain, None, args.sample, args.seed)
+    if pre is not None and not cases:
+        raise ValueError(f"the precondition accepts none of the {pre_stats.asked} inputs it was asked about; "
+                         "check the precondition or the domain")
+
+    valid = " valid" if pre is not None else ""
+    if not domain.finite:
+        scope = f"{len(cases)} random{valid} cases (seed {args.seed})"
+    elif args.sample is not None:
+        scope = f"{len(cases)}{valid} of {domain.size()} cases"
+    else:
+        scope = f"all {len(cases)}{valid} cases" + (f" (of {domain.size()})" if pre is not None else "")
     return _Setup(config=config, base=base, domain_path=domain_path, domain=domain,
-                  semantics_cmd=semantics_cmd, judge_cmd=judge_cmd, cases=cases, scope=scope,
-                  timeout=timeout, checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout))
+                  semantics_cmd=semantics_cmd, judge_cmd=judge_cmd, pre_cmd=pre_cmd, pre_stats=pre_stats,
+                  cases=cases, scope=scope, timeout=timeout,
+                  checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout, pre))
 
 
 def _run_info(args: argparse.Namespace, st: _Setup) -> Dict[str, Any]:
@@ -134,8 +150,22 @@ def _run_info(args: argparse.Namespace, st: _Setup) -> Dict[str, Any]:
         "observe": st.domain.observe,
         "semantics": st.semantics_cmd,
         "judge": st.judge_cmd,
+        "precondition": st.pre_cmd,
+        "preconditionStats": st.pre_stats.as_dict() if st.pre_stats is not None else None,
         "timeout": st.timeout,
     }
+
+
+def _print_precondition(stats: Any) -> None:
+    line = (f"precondition: kept {stats.valid} of {stats.asked} inputs; "
+            f"{stats.repaired} repaired by dropping steps, {stats.duplicates} repaired into one already kept, "
+            f"{stats.invalid} invalid")
+    if stats.reasons:
+        reason, n = max(stats.reasons.items(), key=lambda kv: kv[1])
+        line += f" (most often: {reason}, {n}x)"
+    print(line)
+    if stats.asked and stats.valid < stats.asked * 0.1:
+        print("              fewer than 10% of inputs are valid: consider reshaping the domain so most inputs are")
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -150,6 +180,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
     shrink = args.sample is not None and not args.no_shrink and not args.fail_fast
     semantics = checker.run_semantics(cases)
+    if st.pre_stats is not None:
+        _print_precondition(st.pre_stats)
     passed = []
     if semantics_cmd is not None:
         passed.append("agrees with the semantic model")
@@ -349,6 +381,7 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--semantics", metavar="COMMAND",
                    help='use this semantic model command instead of the config\'s (run in the config\'s directory)')
     p.add_argument("--judge", metavar="COMMAND", help='use this judge command instead of the config\'s')
+    p.add_argument("--precondition", metavar="COMMAND", help='use this precondition command instead of the config\'s')
     p.add_argument("--timeout", type=float,
                    help=f'seconds each subject run may take (default: the config\'s "timeout", '
                         f'else {DEFAULT_TIMEOUT:g})')
@@ -378,6 +411,7 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--domain", help='use this domain file instead of the config\'s "domain"')
     p.add_argument("--semantics", metavar="COMMAND", help="use this semantic model command instead of the config's")
     p.add_argument("--judge", metavar="COMMAND", help="use this judge command instead of the config's")
+    p.add_argument("--precondition", metavar="COMMAND", help="use this precondition command instead of the config's")
     p.add_argument("--timeout", type=float, help="seconds the unmutated check may take")
     add_sampling(p)
     p.set_defaults(func=cmd_mutate)

@@ -1,0 +1,13 @@
+name = "ringbuffer"
+defaultTargets = ["queue"]
+
+[[require]]
+name = "smh"
+path = "../../../lean"
+
+[[lean_lib]]
+name = "Queue"
+
+[[lean_exe]]
+name = "queue"
+root = "Main"

@@ -111,6 +111,22 @@ Each case is a whole sequence replayed from a **fresh state**, and the output
 has one entry per step (`{"steps": [{}, {"runs": true}]}`), so a mismatch
 names the first step that went wrong (`differs at steps[3].runs`).
 
+**Inputs the code is not meant to accept.** If some combinations are invalid
+(an index past the end, `pop` on an empty queue, `write` before `open`), do not
+let them into the check: write a **precondition**, as part of the model, and
+add `"precondition": "<model command> precondition"` to the config. It answers
+`{"valid": true}` or `{"valid": false, "reason": ...}`. For stateful code, name
+the sequence field with `"steps": "steps"` in the domain and have the
+precondition return the first forbidden step (`"step": k`); smh repairs the
+sequence by dropping it, so random sequences stay long and valid. Do not
+encode validity in the domain by hand, and do not let the probe skip invalid
+steps: both hide what the specification says. Watch the `precondition:` line
+smh prints; if most inputs are invalid, reshape the domain.
+
+Decide what the code should do on invalid input separately. If rejecting it
+is specified behavior (an error, an exception), that is worth its own check
+without the precondition, where the model answers `error` for invalid inputs.
+
 ### 3. Several implementations of the same behavior
 
 When two or more implementations are meant to do the same thing (ports to
@@ -163,6 +179,9 @@ Rules for Lean models:
 - Mind numeric semantics. Lean's `Nat`/`Int` never overflow; if the code uses
   fixed-width integers, either use `UInt32`/`Int32`-style types in the model
   or bound the domain, and say which.
+- Serve the precondition with `Smh.servePrecondition`; for a state machine,
+  `Smh.firstForbidden init allowed next steps` returns the first forbidden
+  step. See `examples/ringbuffer/lean`.
 - If several answers are correct, or the spec says what an answer must
   satisfy rather than how to compute it, write a decidable `Spec` and serve it
   as a judge: `def main : IO Unit := Smh.serveSpec Spec`. Use `Smh.serveJudge`

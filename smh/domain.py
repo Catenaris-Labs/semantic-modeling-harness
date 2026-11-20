@@ -30,6 +30,7 @@ Nothing here depends on the language of the code under test.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import random
 import sys
@@ -393,6 +394,14 @@ class Domain:
         # Output fields the semantic model is compared on. A domain checked
         # only by a judge may leave this out.
         self.observe: List[str] = list(observe)
+        # The field holding a sequence of operations, if any: a precondition
+        # can name a step of it that is not allowed, and smh drops that step.
+        self.steps: Optional[str] = raw.get("steps")
+        if self.steps is not None:
+            if self.steps not in self.names:
+                raise DomainError(f'"steps" names {self.steps!r}, which is not a field')
+            if not isinstance(self.record.types[self.names.index(self.steps)], List_):
+                raise DomainError(f'"steps" names {self.steps!r}, which is not a list')
 
     @classmethod
     def load(cls, path: str) -> "Domain":
@@ -424,25 +433,33 @@ class Domain:
         a repeat is drawn again, so "N cases" means N different inputs (fewer
         only if the domain keeps producing repeats).
         """
-        rng = random.Random(seed)
         total = self.size()
         if total is not None:
+            rng = random.Random(seed)
             for i in sorted(_distinct_indices(total, count, rng)):
                 yield {"id": i, "input": self.record.nth(i)}
             return
+        for i, value in enumerate(itertools.islice(self.generate(seed, count), count)):
+            yield {"id": i, "input": value}
+
+    def generate(self, seed: int, planned: int) -> Iterator[Dict[str, Any]]:
+        """Distinct random inputs, without end. Sizes grow over the first
+        `planned` draws, then stay at MAX_SIZE. Stops only when the domain
+        keeps producing repeats."""
+        rng = random.Random(seed)
         seen: set = set()
         attempts = 0
-        while len(seen) < count and attempts < count * 20:
+        while attempts < max(planned, len(seen)) * 20:
             # Grow with draws, not with distinct cases, so repeats at a small
             # size (there are only so many short lists) push the size up.
-            size = min(self.MAX_SIZE, 1 + (attempts * self.MAX_SIZE) // max(count, 1))
+            size = min(self.MAX_SIZE, 1 + (attempts * self.MAX_SIZE) // max(planned, 1))
             attempts += 1
             value = self.record.random(rng, size)
             key = _key(value)
             if key in seen:
                 continue
-            yield {"id": len(seen), "input": value}
             seen.add(key)
+            yield value
 
     def shrink(self, value: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         return self.record.shrink(value)
