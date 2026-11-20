@@ -191,6 +191,15 @@ def _setup(args: argparse.Namespace) -> _Setup:
                   checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout, pre))
 
 
+def _warn_missing_baseline(baseline: "baseline_mod.Baseline", names: List[str]) -> None:
+    """A baseline is matched by implementation name; a name it lacks gets no known failures."""
+    for name in names:
+        if not baseline.has(name):
+            print(f"warning: the baseline has no results for {name!r} (it has: "
+                  f"{', '.join(sorted(baseline.names())) or 'none'}), so none of its failures are known",
+                  file=sys.stderr)
+
+
 def _run_info(args: argparse.Namespace, st: _Setup, total: int) -> Dict[str, Any]:
     """What was run, so a report stands on its own as evidence of coverage."""
     return {
@@ -238,6 +247,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     # One batch at a time: the semantic model, then every implementation (and
     # the judge). Only failures are kept, never every answer.
     baseline = baseline_mod.load(args.baseline)
+    if baseline is not None:
+        _warn_missing_baseline(baseline, names)
     results: Dict[str, Dict[str, Any]] = {}
     total = 0
     stop = False
@@ -335,14 +346,26 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     impl_cmd = impls[args.impl]
     baseline = baseline_mod.load(args.baseline)
 
-    def new_failures(m: List[Dict[str, Any]], r: List[Dict[str, Any]]) -> Tuple[list, list]:
-        """Failures not in the baseline: only these show that a mutant changed something."""
+    if baseline is not None:
+        _warn_missing_baseline(baseline, [args.impl])
+
+    def split_known(m: List[Dict[str, Any]], r: List[Dict[str, Any]]) -> Tuple[list, list, set]:
+        """Failures not in the baseline, and the ids of the known ones still seen."""
         if baseline is None:
-            return m, r
-        return baseline.split(args.impl, m, "mismatch")[0], baseline.split(args.impl, r, "rejection")[0]
+            return m, r, set()
+        new_m, old_m = baseline.split(args.impl, m, "mismatch")
+        new_r, old_r = baseline.split(args.impl, r, "rejection")
+        return new_m, new_r, {f["id"] for f in old_m + old_r}
 
     candidates: List[mutate_mod.Candidate] = []
+    specs: List[str] = []
     for spec in args.source or []:
+        if spec.startswith("@"):        # a file listing FILE[:START-END] specs, one per line
+            with open(spec[1:], encoding="utf-8") as f:
+                specs.extend(line.strip() for line in f if line.strip() and not line.lstrip().startswith("#"))
+        else:
+            specs.append(spec)
+    for spec in specs:
         path, lines = mutate_mod.parse_source(spec)
         if not os.path.isfile(path):
             raise ValueError(f"source file not found: {path}")
@@ -363,7 +386,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     # The check must pass before mutants can say anything about it.
     started = time.monotonic()
     semantics = st.checker.run_semantics(cases)
-    mismatches, rejected = new_failures(*st.checker.run(impl_cmd, cases, semantics))
+    mismatches, rejected, known_ids = split_known(*st.checker.run(impl_cmd, cases, semantics))
+    case_by_id = {c["id"]: c for c in cases}
     baseline_time = time.monotonic() - started
     if mismatches or rejected:
         hint = ("these are not in the baseline" if baseline is not None
@@ -381,7 +405,7 @@ def cmd_mutate(args: argparse.Namespace) -> int:
 
     def check(locate: bool, shrink_example: bool) -> mutate_mod.Outcome:
         try:
-            m, r = new_failures(*checker.run(impl_cmd, cases, semantics, locate=locate))
+            m, r, still_known = split_known(*checker.run(impl_cmd, cases, semantics, locate=locate))
         except SubjectError as e:
             status = "timeout" if e.kind == "timeout" else "crashed"
             return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
@@ -403,6 +427,13 @@ def cmd_mutate(args: argparse.Namespace) -> int:
                 if "shrunk" in best and size_of(best)[0] < original_size:
                     return mutate_mod.Outcome("killed", what, best["shrunk"]["input"], True)
             return mutate_mod.Outcome("killed", what, first["input"])
+        # No new failure, but known ones gone: the mutant changed behavior the
+        # check sees (often it fixes a known bug), so it is detected.
+        gone = known_ids - still_known
+        if gone:
+            example = min((case_by_id[i] for i in gone), key=lambda c: (len(_json(c["input"])), c["id"]))
+            return mutate_mod.Outcome("fixes-known", f"{len(gone)} known differences no longer occur",
+                                      example["input"])
         return mutate_mod.Outcome("survived", "", None)
 
     build = None
@@ -423,14 +454,24 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
 
     counts = {s: sum(1 for r in results if r["status"] == s)
-              for s in ("killed", "crashed", "timeout", "survived", "invalid", "equivalent")}
-    valid = counts["killed"] + counts["crashed"] + counts["timeout"] + counts["survived"]
+              for s in ("killed", "crashed", "timeout", "fixes-known", "survived", "invalid", "equivalent")}
+    valid = (counts["killed"] + counts["crashed"] + counts["timeout"] + counts["fixes-known"]
+             + counts["survived"])
     detected = valid - counts["survived"]
     score = 100.0 * detected / valid if valid else 100.0
     survivors = [r for r in results if r["status"] == "survived"]
     unreached = sum(1 for r in survivors if r["reach"]["reached"] is False)
     reached = sum(1 for r in survivors if r["reach"]["reached"] is True)
 
+    # Mutants that make known differences disappear: often a fix for a known
+    # bug, worth reading; the input shows one of the differences it removes.
+    for r in results:
+        if r["status"] == "fixes-known" and not r.get("patch"):
+            print(f'FIXES     {r["path"]}:{r["line"]}:{r["column"]}  {r["label"]}: {r["detail"]}')
+            print(f'          e.g. {_json(r["example"])}')
+            before, after = str(r["before"]).strip(), str(r["after"]).strip()
+            print(f"  - {before}" if before else "  (lines inserted here)")
+            print(f"  + {after}" if after else "  (lines deleted)")
     # Every hand-written bug the check caught, with the (shrunk) input that shows it.
     for r in results:
         if r.get("patch") and r["status"] != "survived":
@@ -472,7 +513,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     if not results:
         print("no mutants: nothing in the given source lines matches a mutation operator")
     print(f"mutants   {args.impl}: the check kills {detected} of {valid} valid mutants ({score:.0f}%) on {scope}")
-    print(f'          killed {counts["killed"]}, crashed {counts["crashed"]}, timed out {counts["timeout"]}, '
+    fixes = f'removed known differences {counts["fixes-known"]}, ' if counts["fixes-known"] else ""
+    print(f'          killed {counts["killed"]}, crashed {counts["crashed"]}, timed out {counts["timeout"]}, {fixes}'
           f'survived {counts["survived"]} (reached {reached}, not reached {unreached}, '
           f'reach unknown {counts["survived"] - reached - unreached}); '
           f'invalid {counts["invalid"]}, equivalent {counts["equivalent"]}')
@@ -502,6 +544,8 @@ def cmd_trace(args: argparse.Namespace) -> int:
             where = f'{e["path"]}:{e["lines"][0]}-{e["lines"][1]}'
             if e["status"] == "moved":
                 where += f' (was {e["from"][0]}-{e["from"][1]})'
+            if "suggest" in e:
+                where += f' (its first and last lines are now at {e["suggest"][0]}-{e["suggest"][1]})'
             print(f'{label} {e["semantics"]}  {where}')
             print(f"  first: {first}")
             if e["lines"][1] > e["lines"][0]:
@@ -580,7 +624,8 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--impl", metavar="NAME", help="the implementation to mutate (needed when the config has several)")
     p.add_argument("--source", action="append", metavar="FILE[:START-END]",
                    help="a source file of that implementation to mutate, optionally only lines START-END "
-                        "(repeatable; relative to where smh runs). It is changed in place and always restored.")
+                        "(repeatable; relative to where smh runs). It is changed in place and always restored. "
+                        "@LIST reads such specs from a file, one per line.")
     p.add_argument("--patch", action="append", metavar="DIFF",
                    help="a hand-written bug as a unified diff (repeatable), applied like a mutant; "
                         "text before the diff is its description")

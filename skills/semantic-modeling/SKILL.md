@@ -93,7 +93,8 @@ language is a stepping stone, later checked against the Lean one. → G: Lean mo
 Write `trace.json` (model definition → file and line span, or document and
 version), run `smh trace pin`, and check the first and last lines it prints.
 When the code changes, `smh trace check` names the spans to re-read; re-pin a
-changed span (`--force`) only after the model matches it again.
+changed span (`--force`) only after the model matches it again (the check
+passes with a baseline of classified differences). → G: Tracing
 For code without source on disk, pin a snapshot or version and say what will
 not be detected. → G: Tracing
 
@@ -129,7 +130,8 @@ A clean run proves little on its own.
   domain or add an operation that reaches that state, guarded by a
   precondition; or unreachable through this interface), reached but unseen
   (add the input, the observed field, or tighten the judge), or equivalent
-  (say why). A surviving realistic bug matters most.
+  (say why). A surviving realistic bug matters most. A `fixes-known` mutant
+  may be the fix for a known bug: read it.
 → G: Mutation testing
 
 ### 10. Report

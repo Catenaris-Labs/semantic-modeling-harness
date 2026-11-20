@@ -18,12 +18,15 @@ Each mutant ends up as one of:
   killed      the check reports mismatches or rejections;
   crashed     a subject crashed on it (counts as detected);
   timeout     a subject hung on it (counts as detected);
+  fixes-known with a baseline, no new failure but known ones gone: the
+              check sees the change, which often fixes a known bug (counts
+              as detected);
   survived    the check passes: a blind spot, or an equivalent mutant;
   invalid     it does not compile or parse: not a test of the check at all;
   equivalent  it compiles to the same code as the original, so it cannot
               change behavior.
 
-The score counts killed, crashed and timeout among the mutants that are
+The score counts killed, crashed, timeout and fixes-known among the mutants that are
 neither invalid nor equivalent. For each survivor, a second run with a crash
 inserted at its line tells whether any case reaches that line: if none does,
 the domain is the gap; if some do, the output (observe, judge) is.
@@ -145,19 +148,34 @@ _STATEMENT = re.compile(r"^(\s*)([A-Za-z_][\w.\[\]\->]*)\s*(\(.*\)|[-+*/%|&^]?=(
 
 def _deletions(path: str, text: str, mask: List[bool], line_starts: List[int]) -> List[Tuple[int, str]]:
     """(line number, replacement line) for each statement that can be deleted."""
-    python = os.path.splitext(path)[1].lower() == ".py"
+    ext = os.path.splitext(path)[1].lower()
+    python = ext == ".py"
     keywords = _PY_KEYWORDS if python else _C_KEYWORDS
+    lines = text.split("\n")
+    codes = ["".join(ch if mask[line_starts[no] + i] else " " for i, ch in enumerate(line)).rstrip()
+             for no, line in enumerate(lines)]
     out = []
-    for no, line in enumerate(text.split("\n"), 1):
-        start = line_starts[no - 1]
-        code = "".join(ch if mask[start + i] else " " for i, ch in enumerate(line)).rstrip()
+    for no, code in enumerate(codes, 1):
         m = _STATEMENT.match(code)
         if not m or m.group(2).split(".")[0] in keywords:
             continue
         if not python and not code.endswith(";"):
-            continue
+            # JavaScript may leave semicolons out: a line is a whole statement
+            # unless it, or the next line, shows that the expression goes on.
+            # (Mutants are syntax-checked with node, so a wrong guess is invalid.)
+            if ext not in _JS or code.endswith(_JS_CONTINUES):
+                continue
+            following = next((c.strip() for c in codes[no:] if c.strip()), "")
+            if following.startswith(_JS_CONTINUED):
+                continue
         out.append((no, m.group(1) + ("pass" if python else ";")))
     return out
+
+
+# A line ending this way continues on the next one, and a next line starting
+# this way continues the previous one (JavaScript without semicolons).
+_JS_CONTINUES = ("{", "(", "[", ",", "+", "-", "*", "/", "%", "&", "|", "^", "=", "?", ":", "<", ">", "!", "~", ".")
+_JS_CONTINUED = (".", "?", ":", "[", "(", "+", "-", "*", "/", "%", "&", "|", "^", "=", ",", "<", ">", "`")
 
 
 def parse_source(spec: str) -> Tuple[str, Optional[Tuple[int, int]]]:
@@ -490,7 +508,7 @@ def in_preprocessor_conditional(text: str, line: int) -> bool:
 # --- running -------------------------------------------------------------------
 
 class Outcome(NamedTuple):
-    status: str                # killed, crashed, timeout or survived
+    status: str                # killed, crashed, timeout, fixes-known or survived
     detail: str
     example: Optional[object]  # an input that shows it, when known
     shrunk: bool = False       # the example was shrunk

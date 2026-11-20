@@ -25,6 +25,14 @@ class MutantGenerationTest(unittest.TestCase):
         self.assertIn((3, "not dropped"), found)
         self.assertIn((4, "statement deleted"), found)
 
+    def test_statements_deleted_in_javascript_without_semicolons(self):
+        from smh.mutate import mutants
+        js = "x = 1\nf(x)\ny = a +\n  b\nz = q\n(foo)()\nw = 2;\n"
+        deleted = {m.line for m in mutants("x.js", js) if m.operator == "statement deleted"}
+        # Not y (it goes on), not z (the next line starts with "(": a call on q).
+        self.assertEqual(deleted, {1, 2, 7})
+        self.assertFalse([m for m in mutants("x.c", "x = 1\n") if m.operator == "statement deleted"])
+
     def test_equivalence_ignores_positions_but_not_behavior(self):
         # Python 3.11+ records column positions in code objects; they must not
         # make an equivalent mutant look different.
@@ -39,7 +47,8 @@ class MutantGenerationTest(unittest.TestCase):
 
     def test_line_range_limits_the_mutants(self):
         from smh.mutate import mutants
-        text = open(os.path.join(GATE, "impl_python.py"), encoding="utf-8").read()
+        with open(os.path.join(GATE, "impl_python.py"), encoding="utf-8") as f:
+            text = f.read()
         self.assertTrue(all(10 <= m.line <= 15 for m in mutants("impl_python.py", text, (10, 15))))
 
 
@@ -75,7 +84,7 @@ class MutateTest(unittest.TestCase):
         self.assertRestored()
         with open(report, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(data["score"], {"killed": 8, "crashed": 0, "timeout": 0, "survived": 0, "invalid": 0,
+        self.assertEqual(data["score"], {"killed": 8, "crashed": 0, "timeout": 0, "fixes-known": 0, "survived": 0, "invalid": 0,
                                          "equivalent": 0, "valid": 8, "detected": 8, "percent": 100.0})
         self.assertEqual(data["run"]["implementation"], "python")
         self.assertTrue(all(m["status"] == "killed" and m["detail"] for m in data["mutants"]))
@@ -128,6 +137,27 @@ class MutateTest(unittest.TestCase):
 
     def mutate_patches(self, *args):
         return smh("mutate", "gate/smh.json", "--impl", "python", *args, cwd=self.tmp)
+
+    def test_a_mutant_that_removes_known_differences(self):
+        # The implementation has a known bug, in the baseline; a patch fixing it
+        # adds no new failure, but the known ones disappear: detected, not a survivor.
+        buggy = self.original.replace("if approval is None or not has_agent:", "if approval is None:")
+        with open(self.source, "w", encoding="utf-8") as f:
+            f.write(buggy)
+        self.original = buggy
+        base = os.path.join(self.tmp, "known.json")
+        self.assertEqual(smh("check", "gate/smh.json", "--only", "python", "--report", base, cwd=self.tmp).returncode, 1)
+        fix = self.write_patch("fix.diff", "The fix.", "if approval is None:", "if approval is None or not has_agent:")
+        report = os.path.join(self.tmp, "m.json")
+        result = self.mutate_patches("--patch", fix, "--baseline", base, "--report", report)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FIXES-KNOWN fix.diff: The fix.", result.stdout)
+        self.assertIn("removed known differences 1", result.stdout)
+        with open(report, encoding="utf-8") as f:
+            (m,) = json.load(f)["mutants"]
+        self.assertEqual(m["status"], "fixes-known")
+        self.assertRegex(m["detail"], r"^\d+ known differences no longer occur$")
+        self.assertRestored()
 
     def test_hand_written_bugs(self):
         caught = self.write_patch("ignores-agent.diff", "An ask runs without an agent.",

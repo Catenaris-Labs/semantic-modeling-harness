@@ -19,6 +19,13 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("on all 126 cases (4 known differences from the baseline)", result.stdout)
 
+    def test_a_name_missing_from_the_baseline_is_warned_about(self):
+        config = write_config(self.tmp, {"domain": os.path.join(GATE, "domain.json"),
+                                         "semantics": f"python3 {os.path.join(GATE, 'semantics.py')}",
+                                         "implementations": {"renamed": f"python3 {os.path.join(GATE, 'impl_python.py')}"}})
+        result = smh("check", config, "--baseline", self.known)
+        self.assertIn("warning: the baseline has no results for 'renamed'", result.stderr)
+
     def test_new_differences_still_fail(self):
         # The same implementation name, now with a different bug: ask always runs.
         config = write_config(self.tmp, {"domain": os.path.join(GATE, "domain.json"),

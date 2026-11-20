@@ -25,11 +25,11 @@ subDir = "lean"
 
 | Command | What it does |
 |---|---|
-| `smh count <domain>` | Number of cases, or `infinite`. |
+| `smh count <domain>` | Number of cases, or `infinite` (also above 10^100 cases, as deep recursive types and long sequences reach; such domains are sampled). |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
 | `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--jobs N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`, `--jobs`) | Mutation testing; see below. |
-| `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. `check` exits 1 on changed spans; spans that only moved are reported as MOVED (exit 0). `pin` follows moved spans and refuses to re-pin changed ones without `--force`. |
+| `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. `check` exits 1 on changed spans, with suggested new lines when it finds the span's first and last lines; spans that only moved are reported as MOVED (exit 0). `pin` follows moved spans and refuses to re-pin changed ones without `--force` (exit 1); lines past the end of the file are an error (exit 2) until fixed. |
 
 Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
 Runs of 500+ cases are split among up to `--jobs N` copies of the subject
@@ -138,11 +138,18 @@ check on each. The check must pass on the unchanged code first.
 - `--patch DIFF`: a hand-written bug as a unified diff. Paths in it are
   relative to where smh runs, `a/`/`b/` prefixes optional; text before the
   diff is the description. Applied with the `patch` command.
-- Outcomes: `killed`, `crashed`, `timeout` (all detected), `survived`,
+- Outcomes: `killed`, `crashed`, `timeout`, `fixes-known` (all detected),
+  `survived`,
   `invalid` (does not parse/build: Python compiled in process, JavaScript
   `node --check`, C/C++ `cc -fsyntax-only`, or `--build CMD` exiting non-zero)
   and `equivalent` (same Python bytecode or same C assembly at `-O2`). The
-  score is detected / (killed + crashed + timeout + survived).
+  score is detected / (killed + crashed + timeout + fixes-known + survived).
+  `fixes-known` (with `--baseline`): no new failure, but known differences
+  no longer occur; the detail says how many and `example` shows one. Such a
+  mutant often fixes a known bug: read it, it may be the fix to report.
+- `--source @LIST` reads `FILE[:START-END]` specs from a file, one per line.
+- Statement deletion: Python statements, C-like statements ending in `;`,
+  and JavaScript lines that are whole statements without one.
 - Each survivor gets a reach diagnosis: smh inserts a crash at its line
   (`raise SystemExit(97)`, `process.exit(97);`, `__builtin_trap();`, ...) and
   reruns the check. `reached: false` means no case runs the line. `reached:
@@ -193,12 +200,15 @@ by a baseline run lists the known failures it saw (`knownMismatches`,
 `knownRejections`), so it can be the next baseline, even written over the
 baseline file itself. A report whose results were truncated cannot be a
 baseline. Shrinking only keeps inputs whose failures are new. With `mutate`, the unchanged
-code must have no new failures, and only new failures detect a mutant.
+code must have no new failures; new failures, or known ones that disappear
+(`fixes-known`), detect a mutant. Baselines are matched by implementation
+name: smh warns when the baseline has no results for a name it checks
+(renamed in the config, or a new implementation).
 
 ## Mutant report
 
 `smh mutate --report` writes `{"run": {...}, "score": {...}, "mutants": [...]}`.
-`score` has `killed`, `crashed`, `timeout`, `survived`, `invalid`,
+`score` has `killed`, `crashed`, `timeout`, `fixes-known`, `survived`, `invalid`,
 `equivalent`, `valid`, `detected` and `percent`. Each mutant has `label` (the
 operator or the patch and its description), `path`, `line`, `column`,
 `before`, `after` (empty for inserted or deleted lines), `patch` (a
@@ -467,6 +477,14 @@ The workflow in `SKILL.md` points here as "→ G: section".
   Use a whole-case `error` only when the sequence cannot continue.
 - Union `"weights"` make operations rarer: a `close` drawn as often as anything
   else ends most random sequences early.
+- Exhaustive sequences grow fast (a dozen operations with arguments: two
+  steps are already about a million cases). Add a setup field, such as
+  `"init": {"int": [0, 6]}` meaning "start from push(1..init)", and check one
+  or two operations from every setup exhaustively; leave long sequences to
+  random cases. The setup is part of the input, and the model applies it too.
+- Observe a returned container by its contents and its identity
+  (`{"items": [...], "self": true}` when the method returns the receiver);
+  map `undefined` to `null` in the probe and say so.
 
 ## G: Preconditions
 
@@ -532,6 +550,8 @@ The workflow in `SKILL.md` points here as "→ G: section".
   not touch that checkout, copy `lean/` into your work directory and point
   `path` at the copy, or use the `git` dependency.
 - `sorry` is fine while drafting; list every one in the report.
+- Rebuild before every check and stop if `lake build` fails: smh runs
+  whatever executable is there, and a stale one produces bogus mismatches.
 - A reference model in another language (when Lean is not set up yet) stays
   as plain as possible; later list it as an implementation in a config whose
   `semantics` is the Lean executable.
@@ -552,7 +572,17 @@ The workflow in `SKILL.md` points here as "→ G: section".
 - After the code changes: `smh trace check`. MOVED spans only shifted (run
   `pin` to record the new lines). For each DRIFT span, re-read the code
   against the model's rules, fix the model or the span's `lines`, rerun the
-  check, and only then `smh trace pin --force`.
+  check, and only then `smh trace pin --force`. smh suggests new lines when it
+  finds the span's pinned first and last lines elsewhere in the file; a
+  rewrite leaves no such trace, so find each definition by reading.
+- A new version of the code does not change the model by itself: the rules
+  come from the docs. Change the model only where the documented behavior
+  changed, and record differences between versions as results.
+- "The model matches it again" means: the check passes, with `--baseline`
+  for known, classified differences, and every new difference classified.
+- Trace the module's public surface too (its exports, the constructor), not
+  only the method bodies: an export renamed in a new version breaks the
+  probe, and that is a change to notice.
 - Code with no source on disk (built-ins, compiled dependencies): pin a
   snapshot (`fn.toString()` in JavaScript, `inspect.getsource(fn)` in Python)
   or a version string, and say that changes elsewhere will not be detected.
@@ -571,6 +601,13 @@ The workflow in `SKILL.md` points here as "→ G: section".
   logic.
 - Once everything is classified, save the report and pass it as `--baseline`
   to later runs and to `smh mutate`.
+- Reports keep at most 10,000 failures per implementation (`truncated`);
+  a truncated report cannot be classified completely or be a baseline. Use
+  fewer cases (`--sample`) or the exhaustive domain for classification.
+- In random sequences, a known bug that strikes early hides every later step
+  (the first difference is all that counts). When known bugs are frequent,
+  rely on short exhaustive sequences (see G: Stateful code) and count how
+  many random cases are fully compared.
 
 ## G: Mutation testing
 

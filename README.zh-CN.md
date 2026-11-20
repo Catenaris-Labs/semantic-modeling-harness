@@ -309,7 +309,7 @@ ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 
 检查通过，可能是代码真的对，也可能是检查根本发现不了错误：输入空间没覆盖到关键输入，`observe` 漏了会变的字段，或者判定器接受得太宽。`smh mutate` 的做法是改动实现，看检查能不能发现。未改动的实现必须先通过检查。
 
-**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用或赋值。注释、字符串和 C 的预处理行不会被改。
+**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用或赋值。注释、字符串和 C 的预处理行不会被改。用了 `--baseline` 时，如果一个变异体没有引入新的失败，却让已知差异消失了，会报为 `fixes-known`：它往往就是那个已知 bug 的修法。
 
 **手写的 bug。** `--patch FILE.diff` 把一个 unified diff 当作一个变异体来应用，diff 前面的文字就是它的说明。语法层面的变异很少像真实的错误，所以 skill 会让 agent 针对这段代码写出它可能犯的错误（溢出、Unicode、顺序、写死的上限、状态保留过久），再看检查能不能抓住。
 

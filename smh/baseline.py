@@ -49,6 +49,12 @@ class Baseline:
                 "rejection": {signature(r, "rejection") for r in rejections},
             }
 
+    def has(self, name: str) -> bool:
+        return name in self.known
+
+    def names(self) -> List[str]:
+        return list(self.known)
+
     def split(self, name: str, failures: List[Dict[str, Any]],
               kind: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """(the new failures, the known ones)."""

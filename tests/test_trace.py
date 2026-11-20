@@ -73,6 +73,15 @@ class TraceTest(unittest.TestCase):
             self.assertEqual(smh("trace", "pin", trace, "--root", tmp, "--force").returncode, 0)
             self.assertEqual(smh("trace", "check", trace, "--root", tmp).returncode, 0)
 
+            # Lines added inside and above: the span changed, and its first and
+            # last lines (indentation included) show where it went.
+            write("x\nnew 1\nnew 2\na\nstart\n  }\nmore\nEND\nz\n")
+            result = smh("trace", "check", trace, "--root", tmp)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("lines 4-5 changed; its first and last lines are now at 5-8", result.stdout)
+            result = smh("trace", "pin", trace, "--root", tmp)
+            self.assertIn("(its first and last lines are now at 5-8)", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
