@@ -158,6 +158,15 @@ check on each. The check must pass on the unchanged code first.
   no longer occur; the detail says how many and `example` shows one. Such a
   mutant often fixes a known bug: read it, it may be the fix to report.
 - `--source @LIST` reads `FILE[:START-END]` specs from a file, one per line.
+- Mutants are tried several at a time (`--jobs N`, as for `check`): each
+  worker gets a copy of the smallest directory holding the config and the
+  mutated files, and the originals are never changed by a worker. Version
+  control, `node_modules`, `.lake`, virtualenvs and build output are linked
+  rather than copied, unless a mutated file is inside them. Commands must
+  reach the implementation by relative paths; one that names it by absolute
+  path, or a copy over 20,000 files or 500 MB, makes smh try mutants one at a
+  time (it says so). Subjects run with `PYTHONDONTWRITEBYTECODE=1`, so a
+  stale `.pyc` never stands in for a mutant.
 - Statement deletion: Python statements, C-like statements ending in `;`,
   and JavaScript lines that are whole statements without one.
 - Each survivor gets a reach diagnosis: smh inserts a crash at its line

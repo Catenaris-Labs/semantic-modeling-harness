@@ -40,7 +40,12 @@ import difflib
 import os
 import re
 import shutil
+import multiprocessing
+import queue as queue_mod
 import subprocess
+import threading
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 
@@ -514,33 +519,138 @@ class Outcome(NamedTuple):
     shrunk: bool = False       # the example was shrunk
 
 
+class Worker(NamedTuple):
+    """Where one worker tries mutants: `path` maps an original file to the file
+    it edits (the same file, or its place in a copy), and `check`/`build` run
+    there."""
+    path: Callable[[str], str]
+    check: Callable[[bool, bool], Outcome]
+    build: Optional[Callable[[], Optional[str]]] = None
+
+
 def run(candidates: List[Candidate], check: Callable[[bool, bool], Outcome],
         build: Optional[Callable[[], Optional[str]]] = None,
-        progress: Optional[Callable[[int, int], None]] = None) -> List[Dict[str, object]]:
-    """Try each candidate on the files in place, always restoring them.
+        progress: Optional[Callable[[int, int], None]] = None,
+        workers: Optional[List[Worker]] = None) -> List[Dict[str, object]]:
+    """Try each candidate, always restoring the files it changed.
 
     `check(locate, shrink_example)` runs the check on the files as they are
     now (shrinking the input that kills the change, if asked); `build()`
-    returns why the current files do not build, or None.
+    returns why the current files do not build, or None. With several
+    `workers` (each with its own copy of the files), candidates are tried
+    in parallel; results keep the candidates' order.
     """
     paths = sorted({p for c in candidates for p in c.texts})
-    guards = [SourceGuard(p) for p in paths]
-    by_path = {g.path: g for g in guards}
-    results: List[Dict[str, object]] = []
-    entered: List[SourceGuard] = []
-    try:
-        for g in guards:
-            g.__enter__()
-            entered.append(g)
-        original_forms = {p: compiled_form(p, by_path[p].original) for p in paths}
-        for k, cand in enumerate(candidates):
+    for p in paths:      # checked here: copies would carry the backup along
+        SourceGuard(p)
+    if not workers:
+        workers = [Worker(lambda p: p, check, build)]
+    originals: Dict[str, str] = {}
+    for p in paths:
+        with open(p, encoding="utf-8", newline="") as f:
+            originals[p] = f.read()
+    original_forms = {p: compiled_form(p, originals[p]) for p in paths}
+    results: List[Optional[Dict[str, object]]] = [None] * len(candidates)
+    lock = threading.Lock()
+    queue = iter(range(len(candidates)))
+    done = [0]
+
+    def work(worker: Worker) -> None:
+        # Guards are keyed by the original path; each writes the worker's file.
+        guards = {p: SourceGuard(worker.path(p)) for p in paths}
+        entered: List[SourceGuard] = []
+        try:
+            for g in guards.values():
+                g.__enter__()
+                entered.append(g)
+            while True:
+                with lock:
+                    k = next(queue, None)
+                if k is None:
+                    return
+                results[k] = _try(candidates[k], guards, original_forms, worker.check, worker.build)
+                with lock:
+                    done[0] += 1
+                    if progress:
+                        progress(done[0] - 1, len(candidates))
+        finally:
+            for g in entered:
+                g.__exit__()
+
+    if len(workers) == 1:
+        work(workers[0])
+    elif "fork" in multiprocessing.get_all_start_methods():
+        # Processes, not threads: comparing a run's answers is Python work,
+        # and threads would take turns on it. Forked children share the
+        # closures without pickling them.
+        for k, record in _run_forked(candidates, workers, paths, original_forms):
+            results[k] = record
+            done[0] += 1
             if progress:
-                progress(k, len(candidates))
-            results.append(_try(cand, by_path, original_forms, check, build))
+                progress(done[0] - 1, len(candidates))
+    else:
+        with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+            futures = [pool.submit(work, w) for w in workers]
+        for f in futures:
+            f.result()
+    return [r for r in results if r is not None]
+
+
+def _run_forked(candidates: List[Candidate], workers: List[Worker], paths: List[str],
+                original_forms: Dict[str, Optional[bytes]]):
+    """Yield (index, record) as forked workers finish candidates."""
+    ctx = multiprocessing.get_context("fork")
+    tasks, out = ctx.Queue(), ctx.Queue()
+    for k in range(len(candidates)):
+        tasks.put(k)
+    for _ in workers:
+        tasks.put(None)
+
+    def child(worker: Worker) -> None:
+        guards = {p: SourceGuard(worker.path(p)) for p in paths}
+        entered: List[SourceGuard] = []
+        try:
+            for g in guards.values():
+                g.__enter__()
+                entered.append(g)
+            while True:
+                k = tasks.get()
+                if k is None:
+                    break
+                out.put((k, _try(candidates[k], guards, original_forms, worker.check, worker.build)))
+        except BaseException:
+            out.put((-1, traceback.format_exc()))
+        finally:
+            for g in entered:
+                g.__exit__()
+            out.put(None)
+
+    procs = [ctx.Process(target=child, args=(w,), daemon=True) for w in workers]
+    for proc in procs:
+        proc.start()
+    finished, error = 0, None
+    try:
+        while finished < len(procs):
+            try:
+                item = out.get(timeout=5)
+            except queue_mod.Empty:
+                if any(not proc.is_alive() and proc.exitcode not in (0, None) for proc in procs):
+                    error = error or "a mutation worker died"
+                    break
+                continue
+            if item is None:
+                finished += 1
+            elif item[0] == -1:
+                error = error or item[1]
+            else:
+                yield item
     finally:
-        for g in entered:
-            g.__exit__()
-    return results
+        for proc in procs:
+            proc.join(timeout=10)
+            if proc.is_alive():
+                proc.terminate()
+    if error:
+        raise ValueError(f"a mutation worker failed:\n{error}")
 
 
 def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict[str, Optional[bytes]],
@@ -551,12 +661,12 @@ def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict
         for p, text in cand.texts.items():
             guards[p].write(text)
         invalid = next((f"{os.path.basename(p)}: {e}" for p, t in cand.texts.items()
-                        for e in [syntax_error(p, t)] if e), None)
+                        for e in [syntax_error(guards[p].path, t)] if e), None)
         if invalid is None and build is not None:
             invalid = build()
         if invalid is not None:
             return {**record, "status": "invalid", "detail": invalid}
-        forms = {p: compiled_form(p, t) for p, t in cand.texts.items()}
+        forms = {p: compiled_form(guards[p].path, t) for p, t in cand.texts.items()}
         # The equivalence build uses plain flags; inside #if blocks the real build may differ.
         conditional = any(os.path.splitext(p)[1].lower() in _C | _CXX and
                           in_preprocessor_conditional(guards[p].original, cand.line)

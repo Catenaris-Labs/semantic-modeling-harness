@@ -225,6 +225,47 @@ class MutateTest(unittest.TestCase):
             self.assertIn("does not pass on the unmutated", result.stderr)
         self.assertRestored()
 
+    def test_parallel_workers_match_one_at_a_time(self):
+        reports = []
+        for jobs in ("1", "4"):
+            report = os.path.join(self.tmp, f"m{jobs}.json")
+            result = self.mutate("--jobs", jobs, "--report", report)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("one at a time", result.stderr)
+            with open(report, encoding="utf-8") as f:
+                reports.append([(m["line"], m["label"], m["status"], m.get("reach")) for m in json.load(f)["mutants"]])
+        self.assertEqual(reports[0], reports[1])
+        self.assertRestored()
+
+    def test_absolute_implementation_path_runs_one_at_a_time(self):
+        # In a copy, an absolute path would still run the original file.
+        with open(os.path.join(self.gate, "smh.json"), encoding="utf-8") as f:
+            config = json.load(f)
+        config["implementations"]["python"] = f"python3 {self.source}"
+        with open(os.path.join(self.gate, "smh.json"), "w", encoding="utf-8") as f:
+            json.dump(config, f)
+        result = self.mutate("--jobs", "4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("note: trying mutants one at a time", result.stderr)
+        self.assertIn("by absolute path", result.stderr)
+        self.assertRestored()
+
+    def test_subjects_do_not_write_bytecode(self):
+        # Same-size mutants written within a second would otherwise share a
+        # stale .pyc; smh turns bytecode writing off for its subjects.
+        with open(os.path.join(self.gate, "smh.json"), encoding="utf-8") as f:
+            config = json.load(f)
+        config["implementations"]["python"] = (
+            "python3 -c \"import os,runpy,sys; sys.exit(3) if os.environ.get('PYTHONDONTWRITEBYTECODE') != '1' "
+            "else runpy.run_path('impl_python.py', run_name='__main__')\"")
+        with open(os.path.join(self.gate, "smh.json"), "w", encoding="utf-8") as f:
+            json.dump(config, f)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        result = subprocess.run([sys.executable, "-m", "smh", "mutate", os.path.join(self.gate, "smh.json"),
+                                 "--impl", "python", "--source", self.source + ":10-23", "--max", "2"],
+                                capture_output=True, text=True, env={**env, "PYTHONPATH": ROOT})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_interrupted_run_is_detected(self):
         with open(self.source + ".smh-mutate-backup", "w", encoding="utf-8") as f:
             f.write(self.original)

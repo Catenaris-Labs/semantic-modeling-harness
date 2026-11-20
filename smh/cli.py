@@ -12,6 +12,7 @@ import unicodedata
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import __version__, baseline as baseline_mod, mutate as mutate_mod, runner, trace as trace_mod
+from . import workspace as workspace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
 from .domain import Domain, DomainError
@@ -333,6 +334,10 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_mutate(args: argparse.Namespace) -> int:
+    # Mutants are written over the source many times a second, often with the
+    # same size; Python's bytecode cache (keyed by mtime in seconds and size)
+    # could then run an earlier mutant. Subjects inherit this setting.
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     st = _setup(args)
     impls = st.config["implementations"]
     if args.impl is None:
@@ -395,61 +400,96 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         raise ValueError(f"the check does not pass on the unmutated {args.impl!r} "
                          f"({len(mismatches)} mismatches, {len(rejected)} rejections); {hint}")
 
+    # Several mutants at once, each in its own copy of the project, when the
+    # copy is reasonable and the implementation is reached by relative paths.
+    jobs = runner.current_jobs()
+    workers_n, why_not = min(jobs, len(candidates)), ""
+    root = workspace_mod.root_for([st.base] + [p for c in candidates for p in c.texts])
+    if workers_n > 1:
+        if workspace_mod.mentions(impl_cmd, root) or workspace_mod.mentions(args.build, root):
+            why_not = (f"the implementation or --build command names files under {root} by absolute path, "
+                       "so a copy would still run the originals; use relative paths")
+        elif os.path.dirname(root) == root or root == os.path.expanduser("~"):
+            why_not = f"the files to mutate and the config only share {root}"
+        else:
+            try:
+                workspace_mod.plan_size(root, [p for c in candidates for p in c.texts])
+            except workspace_mod.TooLarge as e:
+                why_not = str(e)
+        if why_not:
+            print(f"note: trying mutants one at a time: {why_not}", file=sys.stderr)
+            workers_n = 1
+    if workers_n > 1:
+        runner.set_jobs(max(1, jobs // workers_n))
+
     # A mutant can loop forever (a loop bound pushed past its end), so allow
-    # each one a generous multiple of the unmutated run, not the full timeout.
-    per_mutant = min(st.timeout, max(5.0, 10 * baseline_time))
-    checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, st.base, per_mutant, st.checker.precondition)
+    # each one a generous multiple of the unmutated run, not the full timeout;
+    # with several at once, each runs on fewer processes and shares the CPU.
+    per_mutant = min(st.timeout, max(5.0, 10 * baseline_time) * workers_n)
     # An exhaustive run already holds the smallest killing input; random ones are
     # shrunk, for hand-written bugs by default (they are few), for every mutant with --shrink-all.
     random_cases = args.sample is not None and not args.no_shrink
 
-    def check(locate: bool, shrink_example: bool) -> mutate_mod.Outcome:
-        try:
-            m, r, still_known = split_known(*checker.run(impl_cmd, cases, semantics, locate=locate))
-        except SubjectError as e:
-            status = "timeout" if e.kind == "timeout" else "crashed"
-            return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
-        if m or r:
-            first = min(m or r, key=size_of)
-            what = f"{len(m)} mismatches" if m else f"{len(r)} rejections"
-            if random_cases and (shrink_example or args.shrink_all):
-                # Greedy shrinking depends on where it starts: shrink a few of the
-                # smallest killing inputs, of both kinds, and keep the smallest result.
-                new_only = ((lambda fs, k: baseline.split(args.impl, fs, k)[0]) if baseline is not None else None)
-                original_size = size_of(first)[0]   # before shrinking adds "shrunk" to the same dict
-                starts = []
-                for kind, fs in (("mismatch", m), ("rejection", r)):
-                    picked = sorted(fs, key=size_of)[:MUTANT_SHRINK_STARTS]
-                    if picked:
-                        checker.shrink(impl_cmd, picked, kind, new_only=new_only)
-                        starts.extend(picked)
-                best = min(starts, key=size_of)
-                if "shrunk" in best and size_of(best)[0] < original_size:
-                    return mutate_mod.Outcome("killed", what, best["shrunk"]["input"], True)
-            return mutate_mod.Outcome("killed", what, first["input"])
-        # No new failure, but known ones gone: the mutant changed behavior the
-        # check sees (often it fixes a known bug), so it is detected.
-        gone = known_ids - still_known
-        if gone:
-            example = min((case_by_id[i] for i in gone), key=lambda c: (len(_json(c["input"])), c["id"]))
-            return mutate_mod.Outcome("fixes-known", f"{len(gone)} known differences no longer occur",
-                                      example["input"])
-        return mutate_mod.Outcome("survived", "", None)
+    def make_worker(base: str, path: Any) -> mutate_mod.Worker:
+        """The check and build, run in `base` (the config's directory or its copy)."""
+        checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, base, per_mutant, st.checker.precondition)
 
-    build = None
-    if args.build:
-        def build() -> Optional[str]:
-            proc = subprocess.run(shlex.split(args.build), cwd=st.base, capture_output=True, text=True)
-            if proc.returncode == 0:
-                return None
-            lines = (proc.stderr or proc.stdout).strip().splitlines()
-            return "build failed: " + (lines[0] if lines else f"exit {proc.returncode}")
+        def check(locate: bool, shrink_example: bool) -> mutate_mod.Outcome:
+            try:
+                m, r, still_known = split_known(*checker.run(impl_cmd, cases, semantics, locate=locate))
+            except SubjectError as e:
+                status = "timeout" if e.kind == "timeout" else "crashed"
+                return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
+            if m or r:
+                first = min(m or r, key=size_of)
+                what = f"{len(m)} mismatches" if m else f"{len(r)} rejections"
+                if random_cases and (shrink_example or args.shrink_all):
+                    # Greedy shrinking depends on where it starts: shrink a few of the
+                    # smallest killing inputs, of both kinds, and keep the smallest result.
+                    new_only = ((lambda fs, k: baseline.split(args.impl, fs, k)[0]) if baseline is not None else None)
+                    original_size = size_of(first)[0]   # before shrinking adds "shrunk" to the same dict
+                    starts = []
+                    for kind, fs in (("mismatch", m), ("rejection", r)):
+                        picked = sorted(fs, key=size_of)[:MUTANT_SHRINK_STARTS]
+                        if picked:
+                            checker.shrink(impl_cmd, picked, kind, new_only=new_only)
+                            starts.extend(picked)
+                    best = min(starts, key=size_of)
+                    if "shrunk" in best and size_of(best)[0] < original_size:
+                        return mutate_mod.Outcome("killed", what, best["shrunk"]["input"], True)
+                return mutate_mod.Outcome("killed", what, first["input"])
+            # No new failure, but known ones gone: the mutant changed behavior the
+            # check sees (often it fixes a known bug), so it is detected.
+            gone = known_ids - still_known
+            if gone:
+                example = min((case_by_id[i] for i in gone), key=lambda c: (len(_json(c["input"])), c["id"]))
+                return mutate_mod.Outcome("fixes-known", f"{len(gone)} known differences no longer occur",
+                                          example["input"])
+            return mutate_mod.Outcome("survived", "", None)
+
+        build = None
+        if args.build:
+            def build() -> Optional[str]:
+                proc = subprocess.run(shlex.split(args.build), cwd=base, capture_output=True, text=True)
+                if proc.returncode == 0:
+                    return None
+                lines = (proc.stderr or proc.stdout).strip().splitlines()
+                return "build failed: " + (lines[0] if lines else f"exit {proc.returncode}")
+
+        return mutate_mod.Worker(path, check, build)
 
     def progress(k: int, n: int) -> None:
         if sys.stderr.isatty():
             print(f"\r  mutant {k + 1}/{n}", end="", file=sys.stderr, flush=True)
 
-    results = mutate_mod.run(candidates, check, build, progress)
+    if workers_n == 1:
+        local = make_worker(st.base, lambda p: p)
+        results = mutate_mod.run(candidates, local.check, local.build, progress)
+    else:
+        with workspace_mod.Copies(root, workers_n, [p for c in candidates for p in c.texts]) as copies:
+            workers = [make_worker(copies.path(i, st.base), lambda p, i=i: copies.path(i, p))
+                       for i in range(workers_n)]
+            results = mutate_mod.run(candidates, workers[0].check, workers[0].build, progress, workers)
     if sys.stderr.isatty():
         print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
 
