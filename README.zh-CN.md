@@ -299,11 +299,14 @@ def main : IO Unit := Smh.serve semantics          -- 计算模式
 
 `skills/semantic-modeling/` 是一个 agent skill（`SKILL.md` 和 `reference.md`），教 agent 用这个工具写语义模型：怎么划定被测单元、描述输入空间、写探针、用 Lean 写模型、追踪到源码，以及把每个反例归类为代码的 bug、模型的错误或者设置问题。它要求模型按预期行为来写，而不是照抄代码；也不允许为了消除不一致而随意修改模型。
 
-在 Claude Code 里使用，把这个目录复制或链接到 skills 目录：
+这个仓库本身也是一个 Claude Code 插件，同时也是它自己的插件市场。安装后会带上这个 skill，并把 `smh`（`bin/smh`，只需要 `python3`）放到 Claude 所用 shell 的 PATH 里：
 
-```bash
-ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 ```
+/plugin marketplace add Lizn-zn/semantic-modeling-harness
+/plugin install semantic-modeling@semantic-modeling-harness
+```
+
+装好后 skill 的命令是 `/semantic-modeling:semantic-modeling`；用户要求给代码建模或写规约时，Claude 也会自动用它。仓库还是私有的期间，添加市场需要有这个仓库的 git 访问权限（SSH 密钥，或者 `gh auth login` 加 `gh auth setup-git`）。想不安装直接试用某个 checkout，可以用 `claude --plugin-dir <checkout>` 启动 Claude Code；也可以只链接 skill：`ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling`（这时用 `python3 -m smh` 或 `<checkout>/bin/smh` 运行 smh）。
 
 ## 检查有多强？
 
@@ -375,7 +378,7 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 - 变异测试（`smh mutate`）：自动生成的变异体和手写的 bug patch；无效和等价的变异体不计入得分，每个存活的变异体都有可达性诊断。
 - 对操作序列的有状态检查，报告第一个出错的步骤。
 - 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。
-- 写语义模型的 agent skill（`skills/semantic-modeling/`）。
+- 写语义模型的 agent skill（`skills/semantic-modeling/`），可以连同 smh 作为 Claude Code 插件安装。
 - 源码片段的追踪和变化检测。
 - 前置条件：排除无效输入，逐步修复无效序列，收缩时只尝试有效输入。
 - 已知差异的基线（`--baseline`），用于 CI，以及在有已知 bug 的代码上做变异测试。

@@ -299,11 +299,14 @@ Requires Lean 4 (the version is in `lean/lean-toolchain`). Build with `lake buil
 
 `skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, and triage each counterexample as a bug in the code, in the model, or in the setup. It insists that the model is written from the intended behavior rather than copied from the code, and that the model is never changed just to make a mismatch go away.
 
-To use it with Claude Code, copy or link the folder into a skills directory:
+The repository is also a Claude Code plugin, and its own marketplace. Installing it brings the skill and puts `smh` (`bin/smh`, which needs only `python3`) on the PATH of Claude's shell:
 
-```bash
-ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling
 ```
+/plugin marketplace add Lizn-zn/semantic-modeling-harness
+/plugin install semantic-modeling@semantic-modeling-harness
+```
+
+The skill is then `/semantic-modeling:semantic-modeling`, and Claude also uses it on its own when asked to model or specify code. While the repository is private, adding the marketplace needs git access to it (an SSH key, or `gh auth login` and `gh auth setup-git`). To try a checkout without installing it, start Claude Code with `claude --plugin-dir <checkout>`, or link only the skill: `ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling` (then run smh as `python3 -m smh` or `<checkout>/bin/smh`).
 
 ## How strong is a check?
 
@@ -375,7 +378,7 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 - Mutation testing (`smh mutate`): generated mutants and hand-written bug patches, with invalid and equivalent mutants left out of the score and a reach diagnosis for each survivor.
 - Stateful checks over sequences of operations, with the first differing step reported.
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
-- An agent skill for writing semantic models (`skills/semantic-modeling/`).
+- An agent skill for writing semantic models (`skills/semantic-modeling/`), installable with smh as a Claude Code plugin.
 - Tracking source spans and detecting changes.
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
 - Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.

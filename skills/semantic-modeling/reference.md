@@ -2,12 +2,22 @@
 
 ## Install
 
+As a Claude Code plugin (skill and `smh` together; `smh` is then on the PATH
+of the Bash tool):
+
+```
+/plugin marketplace add Lizn-zn/semantic-modeling-harness
+/plugin install semantic-modeling@semantic-modeling-harness
+```
+
+Or as a Python package:
+
 ```bash
 pip install git+https://github.com/Lizn-zn/semantic-modeling-harness
 ```
 
-or, from a checkout, `pip install -e <checkout>`, or run `python3 -m smh` from
-the checkout. Python 3.9+, no dependencies.
+or, from a checkout, `pip install -e <checkout>`, run `<checkout>/bin/smh`, or
+run `python3 -m smh` from the checkout. Python 3.9+, no dependencies.
 
 Lean models depend on the `Smh` library in the repository's `lean/` folder.
 In the model's `lakefile.toml`:

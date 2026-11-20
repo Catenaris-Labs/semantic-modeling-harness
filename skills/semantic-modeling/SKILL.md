@@ -15,6 +15,14 @@ This file is the workflow. `reference.md` (next to it) has the commands, the
 formats, templates, and the detailed guidance each step points to as
 "→ G: section".
 
+**Setup.** Installed as the Claude Code plugin, `smh` is on the PATH and the
+harness is at `${CLAUDE_PLUGIN_ROOT}`; otherwise run `python3 -m smh` from a
+checkout or `pip install` it (reference: Install). For Lean models, copy the
+`Smh` library (`${CLAUDE_PLUGIN_ROOT}/lean`, or `<checkout>/lean`) into your
+work directory and depend on the copy (`path = "smh-lean"`): its build writes
+into the folder, and the plugin's folder changes with every update. Check
+`smh --version` before starting.
+
 ## Ground rules
 
 1. **Model the intended behavior, not the code's text.** Write the rules from

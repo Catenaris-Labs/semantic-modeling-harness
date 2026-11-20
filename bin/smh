@@ -1,0 +1,14 @@
+#!/bin/sh
+# smh from this checkout or installed plugin, without pip: puts the package on
+# PYTHONPATH and runs it with python3 (3.9 or newer).
+self=$0
+while [ -L "$self" ]; do                       # follow symlinks to the real script
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+here=$(cd "$(dirname "$self")/.." && pwd -P)
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "smh: python3 (3.9 or newer) is needed and was not found" >&2
+  exit 2
+fi
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m smh "$@"

@@ -1,0 +1,12 @@
+{
+  "name": "semantic-modeling-harness",
+  "description": "The semantic modeling harness (smh) and its agent skill.",
+  "owner": {"name": "Zenan Li"},
+  "plugins": [
+    {
+      "name": "semantic-modeling",
+      "source": "./",
+      "description": "Write a semantic model of real code and check with smh that the code agrees with it."
+    }
+  ]
+}
