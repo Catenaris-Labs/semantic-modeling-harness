@@ -59,8 +59,15 @@ class Precondition:
         self.timeout = timeout
 
     def keep(self, cases: List[Dict[str, Any]], stats: Optional[Stats] = None,
-             locate: bool = True) -> List[Dict[str, Any]]:
-        """The valid cases among `cases`, repaired where the domain allows, without duplicates."""
+             locate: bool = True, seen: Optional[set] = None,
+             exhaustive: bool = False) -> List[Dict[str, Any]]:
+        """The valid cases among `cases`, repaired where the domain allows, without duplicates.
+
+        `seen` carries the inputs already kept across calls. With `exhaustive`
+        (`cases` is part of a full enumeration), nothing needs remembering:
+        enumerated cases are distinct, and a repaired sequence that is still
+        in the domain is enumerated on its own anyway, so it is a duplicate.
+        """
         stats = stats if stats is not None else Stats()
         stats.asked += len(cases)
         steps = self.domain.steps
@@ -96,19 +103,33 @@ class Precondition:
             pending = following
         stats.invalid += len(pending)
 
-        seen = set()
+        seen = seen if seen is not None else set()
         unique = []
         for case in sorted(kept, key=lambda c: c["id"]):
+            repaired = case["id"] in repaired_ids
+            if exhaustive:
+                if not repaired:
+                    unique.append(case)
+                    continue
+                if self._in_domain(case["input"]):
+                    stats.duplicates += 1
+                    continue
             k = _key(case["input"])
             if k in seen:
                 stats.duplicates += 1
                 continue
             seen.add(k)
             unique.append(case)
-            if case["id"] in repaired_ids:
+            if repaired:
                 stats.repaired += 1
         stats.valid += len(unique)
         return unique
+
+    def _in_domain(self, value: Dict[str, Any]) -> bool:
+        """Is a repaired input still in the domain? Only its sequence got shorter."""
+        seq_type = self.domain.record.types[self.domain.names.index(self.domain.steps)]
+        n = len(value[self.domain.steps])
+        return n >= seq_type.min_len and (seq_type.max_len is None or n <= seq_type.max_len)
 
     def keep_inputs(self, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Valid (possibly repaired) versions of `inputs`, for shrinking. Never raises:
@@ -120,18 +141,31 @@ class Precondition:
         return [c["input"] for c in kept]
 
 
-def valid_cases(pre: Precondition, domain: Domain, cases: Optional[List[Dict[str, Any]]],
-                count: Optional[int], seed: int) -> Tuple[List[Dict[str, Any]], Stats]:
-    """Valid cases for a check.
+def valid_batches(pre: Precondition, cases: Iterable[Dict[str, Any]], batch: int, exhaustive: bool,
+                  stats: Stats) -> Iterator[List[Dict[str, Any]]]:
+    """The valid cases among `cases` (a finite domain, enumerated or sampled),
+    in batches, keeping their ids. Memory stays bounded for an exhaustive run."""
+    seen: Optional[set] = None if exhaustive else set()
+    for chunk in batches(cases, batch):
+        kept = pre.keep(chunk, stats, seen=seen, exhaustive=exhaustive)
+        if kept:
+            yield kept
 
-    With `cases` (a finite domain, enumerated or sampled), the valid ones
-    among them, keeping their ids. Without (an infinite domain), generated
-    until `count` are valid, numbered 0..count-1.
-    """
+
+def batches(items: Iterable[Dict[str, Any]], size: int) -> Iterator[List[Dict[str, Any]]]:
+    chunk: List[Dict[str, Any]] = []
+    for item in items:
+        chunk.append(item)
+        if len(chunk) >= size:
+            yield chunk
+            chunk = []
+    if chunk:
+        yield chunk
+
+
+def valid_cases(pre: Precondition, domain: Domain, count: int, seed: int) -> Tuple[List[Dict[str, Any]], Stats]:
+    """For an infinite domain: generated cases until `count` are valid, numbered 0..count-1."""
     stats = Stats()
-    if cases is not None:
-        return pre.keep(cases, stats), stats
-    assert count is not None
     source: Iterator[Dict[str, Any]] = domain.generate(seed, count)
     found: List[Dict[str, Any]] = []
     seen = set()

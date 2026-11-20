@@ -69,6 +69,8 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 | `smh mutate <config> --source <file>[:lines]` | 衡量检查有多强：代码上的小改动能被抓住多少。 |
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
 
+用例按每批 50,000 个交给被测对象（`--batch N` 可以修改），所以不管输入空间多大，内存都很小：200 万个用例的检查，内存峰值大约 150 MB。每一批都会重新启动一次被测对象，所以启动慢的被测对象（比如每次启动都要编译代码）适合用更大的批次。穷举超过一百万个用例时，工具会提示可以改用 `--sample`。
+
 `check` 和 `enumerate` 都支持 `--sample N --seed S`：输入空间太大时只抽查 N 种情况，同一个种子抽到的情况相同。`check` 还可以用 `--semantics`、`--judge`、`--domain` 临时替换配置里的对应项，比如检查模型的某个变体。
 
 ## 接入自己的项目

@@ -8,11 +8,11 @@ import shlex
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from . import __version__, mutate as mutate_mod, trace as trace_mod
 from .check import Checker, size_of
-from .precondition import Precondition, valid_cases
+from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
 from .domain import Domain, DomainError
 from .runner import DEFAULT_TIMEOUT, SubjectError
 
@@ -20,10 +20,21 @@ from .runner import DEFAULT_TIMEOUT, SubjectError
 DEFAULT_RANDOM_CASES = 1000
 
 
-def _cases(domain: Domain, args: argparse.Namespace) -> List[Dict[str, Any]]:
+# Cases go to the subjects in batches of this many, so memory stays bounded
+# however large the domain is (--batch to change it).
+DEFAULT_BATCH = 50_000
+# Above this many cases, an exhaustive run gets a note suggesting --sample.
+LARGE_DOMAIN = 1_000_000
+# At most this many mismatches (and rejections) per implementation are kept for
+# printing and the report; the counts are always exact.
+MAX_STORED = 10_000
+
+
+def _cases(domain: Domain, args: argparse.Namespace) -> Iterator[Dict[str, Any]]:
+    """The cases, generated lazily."""
     if args.sample is not None:
-        return list(domain.sample(args.sample, args.seed))
-    return list(domain.cases())
+        return domain.sample(args.sample, args.seed)
+    return domain.cases()
 
 
 def cmd_count(args: argparse.Namespace) -> int:
@@ -33,7 +44,7 @@ def cmd_count(args: argparse.Namespace) -> int:
 
 
 def cmd_enumerate(args: argparse.Namespace) -> int:
-    for case in _cases(Domain.load(args.domain), args):
+    for case in _cases(Domain.load(args.domain), args):   # streamed, not collected
         print(_json(case))
     return 0
 
@@ -67,7 +78,8 @@ def _show_failure(f: Dict[str, Any], fields: List[str]) -> None:
         _show("differs at", at)
 
 
-def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str], show: int) -> None:
+def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str], show: int,
+                    count: Optional[int] = None) -> None:
     print(title)
     # Several failures often shrink to the same input; print it once.
     printed: set = set()
@@ -78,8 +90,10 @@ def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str
         if key not in printed:
             printed.add(key)
             _show_failure(f, fields)
-    if len(failures) > len(printed):
-        print(f"  ... {len(failures) - len(printed)} more (see --report)")
+    count = len(failures) if count is None else count
+    if count > len(printed):
+        kept = "" if count == len(failures) else f"; the report keeps the first {len(failures)}"
+        print(f"  ... {count - len(printed)} more (see --report{kept})")
 
 
 class _Setup(argparse.Namespace):
@@ -111,40 +125,54 @@ def _setup(args: argparse.Namespace) -> _Setup:
 
     if not domain.finite and args.sample is None:
         args.sample = DEFAULT_RANDOM_CASES
+    if args.batch is not None and args.batch < 1:
+        raise ValueError("--batch must be at least 1")
+    batch = args.batch or DEFAULT_BATCH
+    if domain.finite and args.sample is None and domain.size() > LARGE_DOMAIN:
+        print(f"note: checking all {domain.size()} cases in batches of {batch}; this may take a while "
+              "(--sample N checks part of them)", file=sys.stderr)
     pre_cmd = config.get("precondition")
     pre = Precondition(pre_cmd, domain, base, timeout) if pre_cmd is not None else None
-    pre_stats = None
-    if pre is None:
-        cases = _cases(domain, args)
-    elif domain.finite:
-        cases, pre_stats = valid_cases(pre, domain, _cases(domain, args), None, args.seed)
-    else:
-        cases, pre_stats = valid_cases(pre, domain, None, args.sample, args.seed)
-    if pre is not None and not cases:
-        raise ValueError(f"the precondition accepts none of the {pre_stats.asked} inputs it was asked about; "
-                         "check the precondition or the domain")
+    pre_stats = Stats() if pre is not None else None
 
-    valid = " valid" if pre is not None else ""
-    if not domain.finite:
-        scope = f"{len(cases)} random{valid} cases (seed {args.seed})"
-    elif args.sample is not None:
-        scope = f"{len(cases)}{valid} of {domain.size()} cases"
-    else:
-        scope = f"all {len(cases)}{valid} cases" + (f" (of {domain.size()})" if pre is not None else "")
+    def case_batches() -> Iterator[List[Dict[str, Any]]]:
+        """The cases to check, valid ones only, in batches. Each call starts afresh."""
+        if pre is None:
+            yield from batches(_cases(domain, args), batch)
+        elif domain.finite:
+            pre_stats.__init__()
+            yield from valid_batches(pre, _cases(domain, args), batch, args.sample is None, pre_stats)
+        else:
+            cases, stats = valid_cases(pre, domain, args.sample, args.seed)
+            pre_stats.__dict__.update(stats.__dict__)
+            yield from batches(cases, batch)
+
+    def scope(total: int) -> str:
+        if pre is not None and total == 0:
+            raise ValueError(f"the precondition accepts none of the {pre_stats.asked} inputs it was asked "
+                             "about; check the precondition or the domain")
+        valid = " valid" if pre is not None else ""
+        if not domain.finite:
+            return f"{total} random{valid} cases (seed {args.seed})"
+        if args.sample is not None:
+            return f"{total}{valid} of {domain.size()} cases"
+        return f"all {total}{valid} cases" + (f" (of {domain.size()})" if pre is not None else "")
+
     return _Setup(config=config, base=base, domain_path=domain_path, domain=domain,
                   semantics_cmd=semantics_cmd, judge_cmd=judge_cmd, pre_cmd=pre_cmd, pre_stats=pre_stats,
-                  cases=cases, scope=scope, timeout=timeout,
+                  batches=case_batches, scope=scope, batch=batch, timeout=timeout,
                   checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout, pre))
 
 
-def _run_info(args: argparse.Namespace, st: _Setup) -> Dict[str, Any]:
+def _run_info(args: argparse.Namespace, st: _Setup, total: int) -> Dict[str, Any]:
     """What was run, so a report stands on its own as evidence of coverage."""
     return {
         "smh": __version__,
         "config": os.path.abspath(args.config),
         "domain": st.domain_path,
         "mode": "exhaustive" if args.sample is None else ("random" if not st.domain.finite else "sample"),
-        "cases": len(st.cases),
+        "cases": total,
+        "batch": st.batch,
         "domainSize": st.domain.size(),
         "seed": None if args.sample is None else args.seed,
         "observe": st.domain.observe,
@@ -170,8 +198,7 @@ def _print_precondition(stats: Any) -> None:
 
 def cmd_check(args: argparse.Namespace) -> int:
     st = _setup(args)
-    config, domain, cases, scope, checker = st.config, st.domain, st.cases, st.scope, st.checker
-    semantics_cmd, judge_cmd = st.semantics_cmd, st.judge_cmd
+    config, checker = st.config, st.checker
     names = args.only or list(config["implementations"])
     unknown = [n for n in names if n not in config["implementations"]]
     if unknown:
@@ -179,37 +206,57 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 2
     # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
     shrink = args.sample is not None and not args.no_shrink and not args.fail_fast
-    semantics = checker.run_semantics(cases)
+
+    # One batch at a time: the semantic model, then every implementation (and
+    # the judge). Only failures are kept, never every answer.
+    results: Dict[str, Dict[str, Any]] = {}
+    total = 0
+    stop = False
+    for batch in st.batches():
+        total += len(batch)
+        semantics = checker.run_semantics(batch)
+        for name in names:
+            impl_cmd = config["implementations"][name]
+            res = results.setdefault(name, {"command": impl_cmd, "mismatchCount": 0, "rejectionCount": 0,
+                                            "mismatches": [], "rejections": []})
+            mismatches, rejected = checker.run(impl_cmd, batch, semantics)
+            res["mismatchCount"] += len(mismatches)
+            res["rejectionCount"] += len(rejected)
+            res["mismatches"].extend(mismatches[:MAX_STORED - len(res["mismatches"])])
+            res["rejections"].extend(rejected[:MAX_STORED - len(res["rejections"])])
+            if (mismatches or rejected) and args.fail_fast:
+                stop = True
+                break
+        if stop:
+            break
+    scope = st.scope(total)
     if st.pre_stats is not None:
         _print_precondition(st.pre_stats)
     passed = []
-    if semantics_cmd is not None:
+    if st.semantics_cmd is not None:
         passed.append("agrees with the semantic model")
-    if judge_cmd is not None:
+    if st.judge_cmd is not None:
         passed.append("the judge accepts every answer")
 
     failed = False
-    report: Dict[str, Any] = {"run": {**_run_info(args, st), "shrink": shrink}, "results": {}}
-    for name in names:
-        impl_cmd = config["implementations"][name]
-        mismatches, rejected = checker.run(impl_cmd, cases, semantics)
+    report: Dict[str, Any] = {"run": {**_run_info(args, st, total), "shrink": shrink}, "results": {}}
+    for name, res in results.items():
+        mismatches, rejected = res["mismatches"], res["rejections"]
         if shrink:
             for kind, failures in (("mismatch", mismatches), ("rejection", rejected)):
                 if failures:
                     # Shrink a few more than are shown: several often shrink to the same input.
-                    checker.shrink(impl_cmd, sorted(failures, key=size_of)[:args.show * 3], kind)
-        report["results"][name] = {"command": impl_cmd, "mismatches": mismatches, "rejections": rejected}
-
+                    checker.shrink(res["command"], sorted(failures, key=size_of)[:args.show * 3], kind)
+        res["truncated"] = res["mismatchCount"] > len(mismatches) or res["rejectionCount"] > len(rejected)
+        report["results"][name] = res
         if mismatches:
-            _print_failures(f"MISMATCH  {name}: {len(mismatches)} of {len(cases)} cases differ from the semantic model",
-                            mismatches, ["semantics", "implementation"], args.show)
+            _print_failures(f"MISMATCH  {name}: {res['mismatchCount']} of {total} cases differ from the semantic model",
+                            mismatches, ["semantics", "implementation"], args.show, res["mismatchCount"])
         if rejected:
-            _print_failures(f"REJECTED  {name}: the judge rejects {len(rejected)} of {len(cases)} answers",
-                            rejected, ["implementation", "reason"], args.show)
+            _print_failures(f"REJECTED  {name}: the judge rejects {res['rejectionCount']} of {total} answers",
+                            rejected, ["implementation", "reason"], args.show, res["rejectionCount"])
         if mismatches or rejected:
             failed = True
-            if args.fail_fast:
-                break
         else:
             sep = ", on" if len(passed) > 1 else " on"
             print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}")
@@ -244,10 +291,17 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         candidates = candidates[:args.max]
     candidates.extend(mutate_mod.from_patch(p, os.getcwd()) for p in args.patch or [])
 
+    # Each mutant reruns the whole check, so the cases are kept in memory here.
+    cases = [c for batch in st.batches() for c in batch]
+    scope = st.scope(len(cases))
+    if len(cases) > 200_000:
+        print(f"note: each mutant runs all {len(cases)} cases; --sample N makes mutation testing faster",
+              file=sys.stderr)
+
     # The check must pass before mutants can say anything about it.
     started = time.monotonic()
-    semantics = st.checker.run_semantics(st.cases)
-    mismatches, rejected = st.checker.run(impl_cmd, st.cases, semantics)
+    semantics = st.checker.run_semantics(cases)
+    mismatches, rejected = st.checker.run(impl_cmd, cases, semantics)
     baseline = time.monotonic() - started
     if mismatches or rejected:
         raise ValueError(f"the check does not pass on the unmutated {args.impl!r} "
@@ -261,7 +315,7 @@ def cmd_mutate(args: argparse.Namespace) -> int:
 
     def check(locate: bool) -> mutate_mod.Outcome:
         try:
-            m, r = checker.run(impl_cmd, st.cases, semantics, locate=locate)
+            m, r = checker.run(impl_cmd, cases, semantics, locate=locate)
         except SubjectError as e:
             status = "timeout" if e.kind == "timeout" else "crashed"
             return mutate_mod.Outcome(status, str(e).splitlines()[0], e.case["input"] if e.case else None)
@@ -314,13 +368,13 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         print(f'  + {str(r["after"]).strip()}')
     if not results:
         print("no mutants: nothing in the given source lines matches a mutation operator")
-    print(f"mutants   {args.impl}: the check kills {detected} of {valid} valid mutants ({score:.0f}%) on {st.scope}")
+    print(f"mutants   {args.impl}: the check kills {detected} of {valid} valid mutants ({score:.0f}%) on {scope}")
     print(f'          killed {counts["killed"]}, crashed {counts["crashed"]}, timed out {counts["timeout"]}, '
           f'survived {counts["survived"]} (not reached {unreached}, reached {reached}); '
           f'invalid {counts["invalid"]}, equivalent {counts["equivalent"]}')
 
     if args.report:
-        report = {"run": {**_run_info(args, st), "implementation": args.impl, "command": impl_cmd,
+        report = {"run": {**_run_info(args, st, len(cases)), "implementation": args.impl, "command": impl_cmd,
                           "sources": args.source or [], "patches": args.patch or [], "build": args.build,
                           "mutantTimeout": per_mutant},
                   "score": {**counts, "valid": valid, "detected": detected, "percent": round(score, 1)},
@@ -387,6 +441,8 @@ def main(argv: List[str] = None) -> int:
                         f'else {DEFAULT_TIMEOUT:g})')
     p.add_argument("--no-shrink", action="store_true",
                    help="do not shrink counterexamples found among random cases")
+    p.add_argument("--batch", type=int, metavar="N",
+                   help=f"send cases to the subjects N at a time (default {DEFAULT_BATCH})")
     p.add_argument("--fail-fast", action="store_true",
                    help="stop at the first implementation that fails, without shrinking "
                         "(for running smh check as the test command of a mutation tool)")
@@ -413,6 +469,8 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--judge", metavar="COMMAND", help="use this judge command instead of the config's")
     p.add_argument("--precondition", metavar="COMMAND", help="use this precondition command instead of the config's")
     p.add_argument("--timeout", type=float, help="seconds the unmutated check may take")
+    p.add_argument("--batch", type=int, metavar="N",
+                   help=f"send cases to the subjects N at a time (default {DEFAULT_BATCH})")
     add_sampling(p)
     p.set_defaults(func=cmd_mutate)
 

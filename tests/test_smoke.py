@@ -363,7 +363,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(run["observe"], ["queued"])
         self.assertEqual(run["judge"], "python3 judge.py")
         self.assertEqual(exhaustive["results"]["lowest-first"],
-                         {"command": "python3 probe.py lowest", "mismatches": [], "rejections": []})
+                         {"command": "python3 probe.py lowest", "mismatchCount": 0, "rejectionCount": 0,
+                          "mismatches": [], "rejections": [], "truncated": False})
         run = random_run["run"]
         self.assertEqual((run["mode"], run["cases"], run["domainSize"], run["seed"]), ("random", 1000, None, 3))
 
@@ -389,6 +390,57 @@ class OverrideTest(unittest.TestCase):
         result = smh("check", "examples/dispatch/smh.buggy.json", "--judge", "python3 -c pass")
         self.assertEqual(result.returncode, 2)
         self.assertIn("did not answer", result.stderr)
+
+
+class LargeDomainTest(unittest.TestCase):
+    def counter(self, size, impl_offset):
+        """A domain of `size` ints; the implementation adds `impl_offset` to the right answer."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+            json.dump({"fields": {"n": {"int": [0, size - 1]}}, "observe": ["x"]}, f)
+        with open(os.path.join(tmp, "sub.py"), "w", encoding="utf-8") as f:
+            f.write("import json, sys\nk = int(sys.argv[1])\nfor l in sys.stdin:\n"
+                    "    c = json.loads(l); print(json.dumps({'id': c['id'], 'output': {'x': c['input']['n'] + k}}))\n")
+        return write_config(tmp, {"domain": "domain.json", "semantics": "python3 sub.py 0",
+                                  "implementations": {"impl": f"python3 sub.py {impl_offset}"}}), tmp
+
+    def test_batches_give_the_same_result(self):
+        config, tmp = self.counter(1000, 0)
+        for batch in ("1000", "97"):
+            result = smh("check", config, "--batch", batch, "--report", os.path.join(tmp, "r.json"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("on all 1000 cases", result.stdout)
+            with open(os.path.join(tmp, "r.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["run"]["batch"], int(batch))
+
+    def test_stored_failures_are_capped_but_counted(self):
+        config, tmp = self.counter(12000, 1)
+        report = os.path.join(tmp, "r.json")
+        result = smh("check", config, "--batch", "5000", "--report", report)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("12000 of 12000 cases differ", result.stdout)
+        self.assertIn("the report keeps the first 10000", result.stdout)
+        with open(report, encoding="utf-8") as f:
+            res = json.load(f)["results"]["impl"]
+        self.assertEqual((res["mismatchCount"], len(res["mismatches"]), res["truncated"]), (12000, 10000, True))
+
+    def test_large_exhaustive_run_gets_a_note(self):
+        config, _ = self.counter(1_500_000, 0)
+        result = smh("check", config, "--semantics", "python3 -c 'import sys; sys.exit(3)'", "--batch", "64")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("note: checking all 1500000 cases in batches of 64", result.stderr)
+
+    def test_repair_across_batches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            domain = os.path.join(tmp, "finite.json")
+            with open(domain, "w", encoding="utf-8") as f:
+                json.dump({"fields": {"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+                    "push": {"x": {"int": [0, 2]}}, "pop": {}}}}, "maxLen": 6}}},
+                    "steps": "steps", "observe": ["steps"]}, f)
+            result = smh("check", "examples/ringbuffer/smh.json", "--domain", domain, "--batch", "1000")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("on all 1321 valid cases (of 5461)", result.stdout)
 
 
 class StatefulTest(unittest.TestCase):

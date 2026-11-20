@@ -27,10 +27,11 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
+Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
 Infinite domains default to 1000 random cases (seed 0), all distinct.
 Counterexamples found among random cases are shrunk unless `--no-shrink`.
 `trace pin` prints the first and last line of every span it pins.
@@ -159,13 +160,15 @@ tool's documentation for the exact option names.
 
 ```json
 {"run": {"smh": "0.1.0", "config": "/abs/smh.json", "mode": "exhaustive",
-         "cases": 87381, "domainSize": 87381, "seed": null, "observe": ["result"],
+         "cases": 87381, "batch": 50000, "domainSize": 87381, "seed": null, "observe": ["result"],
          "semantics": "...", "judge": null, "timeout": 600, "shrink": false},
- "results": {"python": {"command": "python3 probe.py", "mismatches": [], "rejections": []}}}
+ "results": {"python": {"command": "python3 probe.py", "mismatchCount": 0, "rejectionCount": 0,
+                        "mismatches": [], "rejections": [], "truncated": false}}}
 ```
 
 `mode` is `exhaustive`, `sample` (part of a finite domain) or `random` (an
-infinite domain). Each mismatch has `input`, `semantics`, `implementation`,
+infinite domain). Each result also has `mismatchCount` and `rejectionCount`
+(exact), and `truncated`: at most 10,000 of each are kept in the report. Each mismatch has `input`, `semantics`, `implementation`,
 `at` (where they first differ) and, when shrunk, `shrunk` with the same fields.
 
 ## Comparison
