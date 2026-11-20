@@ -68,7 +68,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 | `smh check <config>` | 用语义模型和/或判定器检查各个实现，报告不一致的地方。 |
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
 
-`check` 和 `enumerate` 都支持 `--sample N --seed S`：输入空间太大时只抽查 N 种情况，同一个种子抽到的情况相同。
+`check` 和 `enumerate` 都支持 `--sample N --seed S`：输入空间太大时只抽查 N 种情况，同一个种子抽到的情况相同。`check` 还可以用 `--semantics`、`--judge`、`--domain` 临时替换配置里的对应项，比如检查模型的某个变体。
 
 ## 接入自己的项目
 
@@ -141,16 +141,16 @@ REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
 
 随机用例出现不一致时，`check` 会**收缩**反例：在同一个输入空间里不断尝试更小的输入（更短的列表和字符串、更接近 0 的整数、更靠前的枚举值），只要仍以同样的方式出错就保留，最后显示找到的最小反例。`--no-shrink` 可以关掉。
 
-`examples/preview` 里有一个 JavaScript 写的截断预览函数，按 UTF-16 单元而不是按字符计数。在 1000 个随机字符串里，`check` 找到 27 个不一致，并收缩成这一个：
+`examples/preview` 里有一个 JavaScript 写的截断预览函数，按 UTF-16 单元而不是按字符计数。在 1000 个随机字符串里，`check` 找到 34 个不一致，并收缩成这一个：
 
 ```bash
 python3 -m smh check examples/preview/smh.buggy.json
 ```
 
 ```
-MISMATCH  javascript-utf16: 27 of 1000 cases differ from the semantic model
+MISMATCH  javascript-utf16: 34 of 1000 cases differ from the semantic model
   input          {"text": "😀", "limit": 1}
-                 (shrunk from case 117; the original is in --report)
+                 (shrunk from case 88; the original is in --report)
   semantics      {"preview": "😀"}
   implementation {"preview": "\ud83d\u2026"}
 ```
@@ -175,9 +175,9 @@ python3 -m smh check examples/approvals/smh.buggy.json
 ```
 
 ```
-MISMATCH  counting: 97 of 1000 cases differ from the semantic model
+MISMATCH  counting: 181 of 1000 cases differ from the semantic model
   input          {"steps": [{"op": "grant", "tool": "read"}, {"op": "grant", "tool": "read"}, {"op": "revoke", "tool": "read"}, {"op": "call", "tool": "read"}]}
-                 (shrunk from case 239; the original is in --report)
+                 (shrunk from case 110; the original is in --report)
   semantics      {"steps": [{}, {}, {}, {"runs": false}]}
   implementation {"steps": [{}, {}, {}, {"runs": true}]}
   differs at     steps[3].runs

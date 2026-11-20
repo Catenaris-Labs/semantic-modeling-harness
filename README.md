@@ -68,7 +68,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 | `smh check <config>` | Check each implementation against the semantic model and/or the judge, and report disagreements. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
 
-`check` and `enumerate` both accept `--sample N --seed S`: when the domain is too large, check only N cases. The same seed always picks the same cases.
+`check` and `enumerate` both accept `--sample N --seed S`: when the domain is too large, check only N cases. The same seed always picks the same cases. `check` also takes `--semantics`, `--judge` and `--domain` to replace the config's entries for one run, for example to check a variant of the model.
 
 ## Using it on your own project
 
@@ -141,16 +141,16 @@ A field with no upper bound makes the domain infinite: `{"int": [0, null]}`, `{"
 
 When random cases fail, `check` **shrinks** the counterexamples: it keeps trying smaller inputs from the same domain (shorter lists and strings, integers closer to 0, earlier enum values) while they still fail the same way, and shows the smallest it finds. `--no-shrink` turns this off.
 
-`examples/preview` has a JavaScript preview function that counts UTF-16 units instead of characters. Among 1000 random strings, `check` finds 27 failures and shrinks them to this one:
+`examples/preview` has a JavaScript preview function that counts UTF-16 units instead of characters. Among 1000 random strings, `check` finds 34 failures and shrinks them to this one:
 
 ```bash
 python3 -m smh check examples/preview/smh.buggy.json
 ```
 
 ```
-MISMATCH  javascript-utf16: 27 of 1000 cases differ from the semantic model
+MISMATCH  javascript-utf16: 34 of 1000 cases differ from the semantic model
   input          {"text": "😀", "limit": 1}
-                 (shrunk from case 117; the original is in --report)
+                 (shrunk from case 88; the original is in --report)
   semantics      {"preview": "😀"}
   implementation {"preview": "\ud83d\u2026"}
 ```
@@ -175,9 +175,9 @@ python3 -m smh check examples/approvals/smh.buggy.json
 ```
 
 ```
-MISMATCH  counting: 97 of 1000 cases differ from the semantic model
+MISMATCH  counting: 181 of 1000 cases differ from the semantic model
   input          {"steps": [{"op": "grant", "tool": "read"}, {"op": "grant", "tool": "read"}, {"op": "revoke", "tool": "read"}, {"op": "call", "tool": "read"}]}
-                 (shrunk from case 239; the original is in --report)
+                 (shrunk from case 110; the original is in --report)
   semantics      {"steps": [{}, {}, {}, {"runs": false}]}
   implementation {"steps": [{}, {}, {}, {"runs": true}]}
   differs at     steps[3].runs

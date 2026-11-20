@@ -18,15 +18,19 @@ import os
 from typing import Any, Dict, List
 
 
-def _span_hash(root: str, source: Dict[str, Any]) -> str:
+def _span(root: str, source: Dict[str, Any]) -> List[str]:
+    """The traced lines. `path` is relative to `root`, or absolute."""
     path = os.path.join(root, source["path"])
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     start, end = source["lines"]
     if start < 1 or end > len(lines) or start > end:
         raise ValueError(f'{source["path"]}: lines {start}-{end} are outside the file (it has {len(lines)} lines)')
-    text = "\n".join(lines[start - 1:end])
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return lines[start - 1:end]
+
+
+def _span_hash(root: str, source: Dict[str, Any]) -> str:
+    return hashlib.sha256("\n".join(_span(root, source)).encode("utf-8")).hexdigest()
 
 
 def load(path: str) -> List[Dict[str, Any]]:
@@ -34,14 +38,19 @@ def load(path: str) -> List[Dict[str, Any]]:
         return json.load(f)
 
 
-def pin(path: str, root: str) -> int:
+def pin(path: str, root: str) -> List[Dict[str, Any]]:
+    """Fill in every entry's hash; return what was pinned, with each span's first and last line."""
     entries = load(path)
+    pinned = []
     for entry in entries:
-        entry["source"]["sha256"] = _span_hash(root, entry["source"])
+        span = _span(root, entry["source"])
+        entry["source"]["sha256"] = hashlib.sha256("\n".join(span).encode("utf-8")).hexdigest()
+        pinned.append({"semantics": entry.get("semantics", ""), "path": entry["source"]["path"],
+                       "lines": entry["source"]["lines"], "first": span[0], "last": span[-1]})
     with open(path, "w", encoding="utf-8") as f:
         json.dump(entries, f, ensure_ascii=False, indent=2)
         f.write("\n")
-    return len(entries)
+    return pinned
 
 
 def check(path: str, root: str) -> List[Dict[str, Any]]:

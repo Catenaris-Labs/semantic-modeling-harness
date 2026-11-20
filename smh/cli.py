@@ -81,12 +81,16 @@ def _print_failures(title: str, failures: List[Dict[str, Any]], fields: List[str
 def cmd_check(args: argparse.Namespace) -> int:
     with open(args.config, encoding="utf-8") as f:
         config = json.load(f)
+    for key, override in (("semantics", args.semantics), ("judge", args.judge)):
+        if override is not None:
+            config[key] = override
     semantics_cmd, judge_cmd = config.get("semantics"), config.get("judge")
     if semantics_cmd is None and judge_cmd is None:
         hint = ' (the "model" key was renamed to "semantics")' if "model" in config else ""
         raise ValueError(f'{args.config}: needs a "semantics" command, a "judge" command, or both{hint}')
     base = os.path.dirname(os.path.abspath(args.config))
-    domain = Domain.load(os.path.join(base, config["domain"]))
+    # --domain is relative to where smh runs; the config's "domain" to the config.
+    domain = Domain.load(os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"]))
     if semantics_cmd is not None and not domain.observe:
         raise ValueError('the semantic model is compared on the fields in the domain\'s "observe" list, '
                          'which is empty; list the fields, or use only a "judge"')
@@ -125,6 +129,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     report: Dict[str, Any] = {"run": {
         "smh": __version__,
         "config": os.path.abspath(args.config),
+        "domain": os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"]),
         "mode": "exhaustive" if args.sample is None else ("random" if not domain.finite else "sample"),
         "cases": len(cases),
         "domainSize": domain.size(),
@@ -164,7 +169,15 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_trace(args: argparse.Namespace) -> int:
     if args.action == "pin":
-        print(f"pinned {trace_mod.pin(args.file, args.root)} entries")
+        entries = trace_mod.pin(args.file, args.root)
+        # Show where each span starts and ends, so an off-by-one span is visible.
+        for e in entries:
+            first, last = e["first"], e["last"]
+            print(f'pinned {e["semantics"]}  {e["path"]}:{e["lines"][0]}-{e["lines"][1]}')
+            print(f"  first: {first}")
+            if e["lines"][1] > e["lines"][0]:
+                print(f"  last:  {last}")
+        print(f"pinned {len(entries)} entries")
         return 0
     drifted = trace_mod.check(args.file, args.root)
     for d in drifted:
@@ -199,6 +212,10 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--only", nargs="+", metavar="NAME", help="check only these implementations")
     p.add_argument("--show", type=int, default=3, help="mismatches to print per implementation (default 3)")
     p.add_argument("--report", help="write every mismatch to this JSON file")
+    p.add_argument("--domain", help='use this domain file instead of the config\'s "domain"')
+    p.add_argument("--semantics", metavar="COMMAND",
+                   help='use this semantic model command instead of the config\'s (run in the config\'s directory)')
+    p.add_argument("--judge", metavar="COMMAND", help='use this judge command instead of the config\'s')
     p.add_argument("--timeout", type=float,
                    help=f'seconds each subject run may take (default: the config\'s "timeout", '
                         f'else {DEFAULT_TIMEOUT:g})')

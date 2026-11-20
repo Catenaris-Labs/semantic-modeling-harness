@@ -79,6 +79,14 @@ class DomainTest(unittest.TestCase):
                         any(c["input"]["n"] > 2 ** 30 for c in cases))
         self.assertTrue(any(ch in "😀中é\u200b" for c in cases for ch in c["input"]["s"]))
 
+    def test_random_cases_are_distinct_and_still_grow(self):
+        # Only 7 sequences have length <= 1, so repeats must push the size up.
+        domain = Domain.load(os.path.join(APPROVALS, "domain.json"))
+        cases = list(domain.sample(1000, seed=0))
+        self.assertEqual(len(cases), 1000)
+        self.assertEqual(len({json.dumps(c["input"], sort_keys=True) for c in cases}), 1000)
+        self.assertGreater(max(len(c["input"]["steps"]) for c in cases), 10)
+
     def test_shrinking_stays_in_the_domain_and_gets_smaller(self):
         domain = Domain({"fields": {"n": {"int": [3, None]},
                                     "xs": {"list": {"of": {"enum": ["a", "b"]}, "minLen": 1}}}})
@@ -346,6 +354,29 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((run["mode"], run["cases"], run["domainSize"], run["seed"]), ("random", 1000, None, 3))
 
 
+class OverrideTest(unittest.TestCase):
+    def test_semantics_and_domain_can_be_overridden(self):
+        # One config, used with another semantic model (here, another correct
+        # gate) and with another domain (a 4-case slice of the gate's).
+        result = smh("check", "examples/gate/smh.json", "--only", "python",
+                     "--semantics", "python3 impl_python.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            small = os.path.join(tmp, "small.json")
+            with open(small, "w", encoding="utf-8") as f:
+                json.dump({"fields": {"decision": {"enum": ["deny"]}, "approval": {"optional": {"enum": ["granted"]}},
+                                      "hasAgent": {"bool": True}, "guards": {"list": {"of": {"bool": True}, "maxLen": 0}}},
+                           "observe": ["runs"]}, f)
+            result = smh("check", "examples/gate/smh.json", "--only", "python", "--domain", small)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("on all 4 cases", result.stdout)
+
+    def test_judge_can_be_overridden(self):
+        result = smh("check", "examples/dispatch/smh.buggy.json", "--judge", "python3 -c pass")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("did not answer", result.stderr)
+
+
 class StatefulTest(unittest.TestCase):
     def test_correct_store_agrees_on_random_sequences(self):
         result = smh("check", "examples/approvals/smh.json")
@@ -464,7 +495,11 @@ class TraceTest(unittest.TestCase):
                 json.dump([{"semantics": "m", "source": {"path": "code.txt", "lines": [2, 3]}}], f)
 
             self.assertEqual(smh("trace", "check", trace, "--root", tmp).returncode, 1)  # not pinned yet
-            self.assertEqual(smh("trace", "pin", trace, "--root", tmp).returncode, 0)
+            pinned = smh("trace", "pin", trace, "--root", tmp)
+            self.assertEqual(pinned.returncode, 0)
+            # The pinned span is shown, so an off-by-one is visible.
+            self.assertIn("first: line two", pinned.stdout)
+            self.assertIn("last:  line three", pinned.stdout)
             self.assertEqual(smh("trace", "check", trace, "--root", tmp).returncode, 0)
 
             with open(src, "w", encoding="utf-8") as f:

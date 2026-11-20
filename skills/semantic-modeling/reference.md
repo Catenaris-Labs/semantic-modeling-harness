@@ -27,11 +27,12 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink]` | Check implementations. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--timeout SECONDS] [--no-shrink] [--semantics CMD] [--judge CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
-Infinite domains default to 1000 random cases (seed 0). Counterexamples found
-among random cases are shrunk unless `--no-shrink`.
+Infinite domains default to 1000 random cases (seed 0), all distinct.
+Counterexamples found among random cases are shrunk unless `--no-shrink`.
+`trace pin` prints the first and last line of every span it pins.
 
 ## Config (`smh.json`)
 

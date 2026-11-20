@@ -37,7 +37,9 @@ the config format. This file is the workflow.
 6. **When you must guess, guess strict.** If a rule is ambiguous and you cannot
    ask, pick the reading that makes the check stricter, so the ambiguity shows
    up as counterexamples you report, instead of being absorbed by the model
-   where nobody sees it. Record the question and the reading you chose.
+   where nobody sees it. When two readings are equally strict (each makes a
+   different implementation fail), prefer the governing standard over any one
+   implementation's docs. Record the question and the reading you chose.
 7. **Allowed variation is the user's decision, not yours.** If implementations
    may legitimately differ (options, platforms, documented dialects), do not
    build that freedom into the model on your own: first check them all against
@@ -60,6 +62,10 @@ the code, and write down the rules you believe the unit follows, numbered
 find inputs and edge cases you missed, and add rules for them only when the
 docs or tests support them. If a rule is ambiguous, ask the user; their answer
 is part of the specification (when you cannot ask, follow ground rule 6).
+
+If you cannot read the docs or the standard (offline, or no docs exist), say
+so, write the rules from what you know, mark which rules rest on memory, and
+treat them as less certain in the report.
 
 For a small function the model may end up shaped like the code anyway. That is
 acceptable when the rules came from the docs; the defense is then the typed
@@ -84,6 +90,7 @@ how they are computed.
   want, since an alphabet replaces the built-in boundary characters. Repeating
   a character in the alphabet makes it more frequent in random cases; it does
   not change exhaustive enumeration.
+- Random cases are distinct inputs: a repeat is drawn again.
 - **Check that random cases reach the interesting structure.** Look at
   `smh enumerate domain.json --sample 1000` and count how often the patterns
   your rules are about actually occur (e.g. a `..` that cancels a name). If it
@@ -113,10 +120,15 @@ for the user, even when each implementation documents its own behavior: show
 how many cases differ and the smallest examples. Only then, if the user agrees
 the differences are intended, model the variants (ground rule 7).
 
-One config has one `semantics` command for all its implementations. For
-variants, give the model a command-line argument and write one config per
-variant: `"semantics": "lean/.lake/build/bin/my-model python"`, with
-`def main (args : List String) : IO Unit` in Lean.
+To count how often two implementations differ from **each other** (the model
+check gives each one's differences from the model, not from one another), run
+one implementation's probe as the semantic model:
+`smh check smh.json --only node --semantics "python3 probe_python.py"`.
+
+For variants, give the model a command-line argument
+(`def main (args : List String) : IO Unit` in Lean) and select it with
+`--semantics "lean/.lake/build/bin/my-model python"`, rather than writing a
+config per variant. `--domain` likewise swaps the domain file.
 
 ### 4. Write the probe for each implementation
 
@@ -184,9 +196,11 @@ Later, `smh trace check` reports spans whose text changed, so the model can be
 re-read against them.
 
 Code with no source file (a runtime's built-ins, a compiled dependency) cannot
-be traced this way. Pin what you can, such as a snapshot of its source or its
-version string, and say in the report that changes to the real code will not
-be detected. When the model was written from a document rather than code, say
+be traced this way. Pin what you can, such as a snapshot of its source
+(`fn.toString()` in JavaScript, `inspect.getsource(fn)` in Python) or its
+version string, and say in the report that changes to the parts you could not
+reach will not be detected. `smh trace pin` prints the first and last line of
+each span: check them, since an off-by-one span pins silently otherwise. When the model was written from a document rather than code, say
 which document and version.
 
 ### 7. Check
@@ -223,6 +237,12 @@ unordered collections, time and randomness.
 
 Re-run until every remaining counterexample is classified.
 
+**Thousands of counterexamples.** Exhaustive runs are not shrunk and print
+only a few. Do not classify by eye: write a small script over `report.json`
+that assigns every mismatch to one numbered rule (or to "unexplained"), and
+report the counts per rule, the smallest example of each, and zero
+unexplained. This script is analysis, not a probe, so it may contain logic.
+
 ### 9. Make sure the check can fail
 
 A first run with no counterexamples proves little until you know the check
@@ -232,6 +252,10 @@ one rule changed (e.g. behind a command-line flag), or another implementation
 that is known to differ. If it still passes, the domain or `observe` is too
 weak: widen it before trusting the result. Report the variant and how many
 cases it failed on.
+
+Break a model that currently **passes** for that implementation (for example
+the agreed variant), so the failure comes only from the broken rule. Breaking
+a model that already fails tells you little: the counts merely shift.
 
 ### 10. Report
 

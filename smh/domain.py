@@ -420,7 +420,9 @@ class Domain:
 
         In a finite domain these are distinct cases, numbered as in `cases()`.
         In an infinite one they are generated, numbered 0..count-1, and grow
-        from small to MAX_SIZE over the run.
+        from small to MAX_SIZE over the run. Generated cases are distinct too:
+        a repeat is drawn again, so "N cases" means N different inputs (fewer
+        only if the domain keeps producing repeats).
         """
         rng = random.Random(seed)
         total = self.size()
@@ -428,9 +430,19 @@ class Domain:
             for i in sorted(_distinct_indices(total, count, rng)):
                 yield {"id": i, "input": self.record.nth(i)}
             return
-        for i in range(count):
-            size = 1 + (i * self.MAX_SIZE) // max(count, 1)
-            yield {"id": i, "input": self.record.random(rng, size)}
+        seen: set = set()
+        attempts = 0
+        while len(seen) < count and attempts < count * 20:
+            # Grow with draws, not with distinct cases, so repeats at a small
+            # size (there are only so many short lists) push the size up.
+            size = min(self.MAX_SIZE, 1 + (attempts * self.MAX_SIZE) // max(count, 1))
+            attempts += 1
+            value = self.record.random(rng, size)
+            key = _key(value)
+            if key in seen:
+                continue
+            yield {"id": len(seen), "input": value}
+            seen.add(key)
 
     def shrink(self, value: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         return self.record.shrink(value)
