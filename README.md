@@ -306,6 +306,7 @@ The gate's domain has at most two guards, so a bug that ignores the third cannot
 - Source files are changed in place and always restored. A backup sits next to each file while mutating; if a run is killed, the next one refuses to start until the backup is dealt with.
 - Mutate only code the implementation runs; `--source FILE:START-END` limits the lines.
 - `--min-score PERCENT` makes the exit code 1 below a threshold; `--report` writes every mutant, its outcome, an input that killed it, and the reach diagnosis.
+- Each hand-written bug that is caught is printed with an input that shows it; among random cases that input is shrunk, so it is usually the minimal example to report (`--no-shrink` to skip, `--shrink-all` to shrink for generated mutants too).
 
 **Mature mutation tools.** For richer, syntax-tree-based mutants, use your language's mutation tool with `smh check` as its test: mutmut or cosmic-ray (Python), Stryker (JavaScript/TypeScript), PIT (Java), cargo-mutants (Rust). Give it `smh check smh.json --only NAME --fail-fast` as the test command, or wrap that in one test of your suite; `--fail-fast` stops at the first failing implementation and skips shrinking. Recipes are in [skills/semantic-modeling/reference.md](skills/semantic-modeling/reference.md).
 

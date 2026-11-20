@@ -28,6 +28,8 @@ LARGE_DOMAIN = 1_000_000
 # At most this many mismatches (and rejections) per implementation are kept for
 # printing and the report; the counts are always exact.
 MAX_STORED = 10_000
+# How many killing inputs of each kind smh mutate shrinks per bug, keeping the smallest.
+MUTANT_SHRINK_STARTS = 5
 
 
 def _cases(domain: Domain, args: argparse.Namespace) -> Iterator[Dict[str, Any]]:
@@ -360,9 +362,12 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     # A mutant can loop forever (a loop bound pushed past its end), so allow
     # each one a generous multiple of the unmutated run, not the full timeout.
     per_mutant = min(st.timeout, max(5.0, 10 * baseline_time))
-    checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, st.base, per_mutant)
+    checker = Checker(st.domain, st.semantics_cmd, st.judge_cmd, st.base, per_mutant, st.checker.precondition)
+    # An exhaustive run already holds the smallest killing input; random ones are
+    # shrunk, for hand-written bugs by default (they are few), for every mutant with --shrink-all.
+    random_cases = args.sample is not None and not args.no_shrink
 
-    def check(locate: bool) -> mutate_mod.Outcome:
+    def check(locate: bool, shrink_example: bool) -> mutate_mod.Outcome:
         try:
             m, r = new_failures(*checker.run(impl_cmd, cases, semantics, locate=locate))
         except SubjectError as e:
@@ -371,6 +376,20 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         if m or r:
             first = min(m or r, key=size_of)
             what = f"{len(m)} mismatches" if m else f"{len(r)} rejections"
+            if random_cases and (shrink_example or args.shrink_all):
+                # Greedy shrinking depends on where it starts: shrink a few of the
+                # smallest killing inputs, of both kinds, and keep the smallest result.
+                new_only = ((lambda fs, k: baseline.split(args.impl, fs, k)[0]) if baseline is not None else None)
+                original_size = size_of(first)[0]   # before shrinking adds "shrunk" to the same dict
+                starts = []
+                for kind, fs in (("mismatch", m), ("rejection", r)):
+                    picked = sorted(fs, key=size_of)[:MUTANT_SHRINK_STARTS]
+                    if picked:
+                        checker.shrink(impl_cmd, picked, kind, new_only=new_only)
+                        starts.extend(picked)
+                best = min(starts, key=size_of)
+                if "shrunk" in best and size_of(best)[0] < original_size:
+                    return mutate_mod.Outcome("killed", what, best["shrunk"]["input"], True)
             return mutate_mod.Outcome("killed", what, first["input"])
         return mutate_mod.Outcome("survived", "", None)
 
@@ -400,6 +419,15 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     unreached = sum(1 for r in survivors if r["reach"]["reached"] is False)
     reached = sum(1 for r in survivors if r["reach"]["reached"] is True)
 
+    # Every hand-written bug the check caught, with the (shrunk) input that shows it.
+    for r in results:
+        if r.get("patch") and r["status"] != "survived":
+            print(f'{r["status"].upper():<9} {r["label"]}')
+            if "example" in r:
+                note = " (shrunk)" if r.get("exampleShrunk") else ""
+                print(f'          e.g. {_json(r["example"])}{note}')
+            elif r["status"] in ("invalid", "equivalent"):
+                print(f'          {r["detail"]}')
     for r in survivors:
         reach = r["reach"]
         if reach["reached"] is False:
@@ -515,6 +543,10 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--patch", action="append", metavar="DIFF",
                    help="a hand-written bug as a unified diff (repeatable), applied like a mutant; "
                         "text before the diff is its description")
+    p.add_argument("--no-shrink", action="store_true",
+                   help="do not shrink the inputs that kill hand-written bugs among random cases")
+    p.add_argument("--shrink-all", action="store_true",
+                   help="also shrink the killing input of every generated mutant (slower)")
     p.add_argument("--build", metavar="COMMAND",
                    help="run this in the config's directory after each change; a failure marks the mutant "
                         "invalid (Python, JavaScript and C are syntax-checked without it)")

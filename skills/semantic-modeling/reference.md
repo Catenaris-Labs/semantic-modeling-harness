@@ -28,7 +28,7 @@ subDir = "lean"
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
 | `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
-| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
+| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
 Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
@@ -131,6 +131,11 @@ check on each. The check must pass on the unchanged code first.
   a `def` header, a top-level C declaration).
 - In C/C++, a mutant inside `#if`/`#ifdef` is never called equivalent: the
   equivalence build uses plain flags, which may compile that code out.
+- Every hand-written bug that is caught is printed with an input that shows
+  it. Among random cases that input is shrunk (several of the smallest
+  killing inputs are shrunk, the smallest result kept), so it is usually the
+  minimal example to report; `--no-shrink` turns this off, `--shrink-all`
+  also shrinks for generated mutants (slower).
 - Files are edited in place and restored; a leftover `FILE.smh-mutate-backup`
   means an interrupted run. Each mutant may take 10x the unmutated run (at
   least 5 s).
@@ -176,9 +181,10 @@ code must have no new failures, and only new failures detect a mutant.
 `score` has `killed`, `crashed`, `timeout`, `survived`, `invalid`,
 `equivalent`, `valid`, `detected` and `percent`. Each mutant has `label` (the
 operator or the patch and its description), `path`, `line`, `column`,
-`before`, `after` (empty for inserted or deleted lines), `status` (one of the
-outcomes above), `detail`, `example` (an input that showed it, when known)
-and, for survivors, `reach`: `{"reached": true|false|null, "detail": ...,
+`before`, `after` (empty for inserted or deleted lines), `patch` (a
+hand-written bug), `status` (one of the outcomes above), `detail`, `example`
+(an input that showed it, when known), `exampleShrunk` and, for survivors,
+`reach`: `{"reached": true|false|null, "detail": ...,
 "example": ...}`.
 
 ## Report file

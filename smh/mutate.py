@@ -260,6 +260,7 @@ class Candidate(NamedTuple):
     before: str                # that line, before and after
     after: str
     texts: Dict[str, str]      # every changed file: path -> new text
+    patch: bool = False        # a hand-written bug rather than a generated mutant
 
 
 def from_mutant(mu: Mutant) -> Candidate:
@@ -324,7 +325,7 @@ def from_patch(patch_path: str, cwd: str) -> Candidate:
     line, before, after = _first_change(original, texts[first])
     desc = _description(patch_text)
     label = os.path.basename(patch_path) + (f": {desc}" if desc else "")
-    return Candidate(label, os.path.relpath(first, cwd), line, 1, before, after, texts)
+    return Candidate(label, os.path.relpath(first, cwd), line, 1, before, after, texts, patch=True)
 
 
 def _first_change(old: str, new: str) -> Tuple[int, str, str]:
@@ -493,14 +494,16 @@ class Outcome(NamedTuple):
     status: str                # killed, crashed, timeout or survived
     detail: str
     example: Optional[object]  # an input that shows it, when known
+    shrunk: bool = False       # the example was shrunk
 
 
-def run(candidates: List[Candidate], check: Callable[[bool], Outcome],
+def run(candidates: List[Candidate], check: Callable[[bool, bool], Outcome],
         build: Optional[Callable[[], Optional[str]]] = None,
         progress: Optional[Callable[[int, int], None]] = None) -> List[Dict[str, object]]:
     """Try each candidate on the files in place, always restoring them.
 
-    `check(locate)` runs the check on the files as they are now; `build()`
+    `check(locate, shrink_example)` runs the check on the files as they are
+    now (shrinking the input that kills the change, if asked); `build()`
     returns why the current files do not build, or None.
     """
     paths = sorted({p for c in candidates for p in c.texts})
@@ -524,9 +527,9 @@ def run(candidates: List[Candidate], check: Callable[[bool], Outcome],
 
 
 def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict[str, Optional[bytes]],
-         check: Callable[[bool], Outcome], build: Optional[Callable[[], Optional[str]]]) -> Dict[str, object]:
+         check: Callable[[bool, bool], Outcome], build: Optional[Callable[[], Optional[str]]]) -> Dict[str, object]:
     record: Dict[str, object] = {"label": cand.label, "path": cand.path, "line": cand.line, "column": cand.column,
-                                 "before": cand.before, "after": cand.after}
+                                 "before": cand.before, "after": cand.after, "patch": cand.patch}
     try:
         for p, text in cand.texts.items():
             guards[p].write(text)
@@ -543,20 +546,22 @@ def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict
                           for p in cand.texts)
         if not conditional and all(forms[p] is not None and forms[p] == original_forms[p] for p in cand.texts):
             return {**record, "status": "equivalent", "detail": "compiles to the same code as the original"}
-        outcome = check(False)
+        # The change is still applied here, so its killing input can be shrunk.
+        outcome = check(False, cand.patch)
     finally:
         for p in cand.texts:
             guards[p].write(guards[p].original)
     record.update(status=outcome.status, detail=outcome.detail)
     if outcome.example is not None:
         record["example"] = outcome.example
+        record["exampleShrunk"] = outcome.shrunk
     if outcome.status == "survived":
         record["reach"] = _reach(cand, guards, check)
     return record
 
 
 def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
-           check: Callable[[bool], Outcome]) -> Dict[str, object]:
+           check: Callable[[bool, bool], Outcome]) -> Dict[str, object]:
     """Does any case run the survivor's line? Crash there and see whether the check notices."""
     guard = guards.get(os.path.abspath(cand.path))
     if guard is None:
@@ -568,7 +573,7 @@ def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
         guard.write(probe)
         if syntax_error(guard.path, probe):
             return {"reached": None, "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
-        outcome = check(True)
+        outcome = check(True, False)
     finally:
         guard.write(guard.original)
     if outcome.status == "survived":

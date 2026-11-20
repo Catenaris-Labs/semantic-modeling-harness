@@ -306,6 +306,7 @@ mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
 - 源码就地修改，结束后一定还原。修改期间每个文件旁边有一份备份；如果运行被强行中断，下次运行会拒绝开始，直到备份被处理。
 - 只对实现会执行的代码做变异；`--source FILE:START-END` 可以限定行范围。
 - `--min-score PERCENT` 让得分低于阈值时退出码为 1；`--report` 记录每个变异体、它的结果、杀死它的输入以及可达性诊断。
+- 每个被抓住的手写 bug 都会附上一个能显示它的输入；在随机用例里，这个输入会被收缩，通常就是可以直接写进报告的最小例子（`--no-shrink` 关闭，`--shrink-all` 让自动生成的变异体也收缩）。
 
 **成熟的变异测试工具。** 想要基于语法树的、更丰富的变异，可以用各语言自己的变异测试工具，把 `smh check` 作为它的测试：mutmut 或 cosmic-ray（Python）、Stryker（JavaScript/TypeScript）、PIT（Java）、cargo-mutants（Rust）。把测试命令设为 `smh check smh.json --only NAME --fail-fast`，或者在测试套件里写一个调用它的测试；`--fail-fast` 会在第一个失败的实现处停下，并跳过收缩。具体写法见 [skills/semantic-modeling/reference.md](skills/semantic-modeling/reference.md)。
 

@@ -553,6 +553,46 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual(line(small), line(large))
 
 
+@unittest.skipUnless(shutil.which("node") and shutil.which("patch"), "node or patch is not installed")
+class MutateShrinkTest(unittest.TestCase):
+    """smh mutate shrinks the input that kills a hand-written bug among random cases."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        shutil.copytree(os.path.join(ROOT, "examples", "preview"), os.path.join(self.tmp, "preview"))
+        src_path = os.path.join(self.tmp, "preview", "preview.js")
+        with open(src_path, encoding="utf-8") as f:
+            src = f.read()
+        old = "  const chars = Array.from(text)\n  return chars.length <= limit ? text : chars.slice(0, limit).join('') + '\u2026'"
+        new = "  return text.length <= limit ? text : text.slice(0, limit) + '\u2026'"
+        self.assertIn(old, src)
+        import difflib
+        diff = difflib.unified_diff(src.splitlines(True), src.replace(old, new).splitlines(True),
+                                    "a/preview/preview.js", "b/preview/preview.js")
+        with open(os.path.join(self.tmp, "utf16.diff"), "w", encoding="utf-8") as f:
+            f.write("# counts UTF-16 units instead of characters\n" + "".join(diff))
+
+    def mutate(self, *args):
+        return smh("mutate", "preview/smh.json", "--patch", "utf16.diff", *args, cwd=self.tmp)
+
+    def test_killing_input_is_shrunk(self):
+        result = self.mutate("--report", "r.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("KILLED    utf16.diff: counts UTF-16 units instead of characters", result.stdout)
+        self.assertIn('e.g. {"text": "\U0001f600", "limit": 1} (shrunk)', result.stdout)
+        with open(os.path.join(self.tmp, "r.json"), encoding="utf-8") as f:
+            bug = json.load(f)["mutants"][0]
+        self.assertEqual((bug["example"], bug["exampleShrunk"], bug["patch"]),
+                         ({"text": "\U0001f600", "limit": 1}, True, True))
+
+    def test_no_shrink(self):
+        result = self.mutate("--no-shrink")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("KILLED    utf16.diff", result.stdout)
+        self.assertNotIn("(shrunk)", result.stdout)
+
+
 class LargeDomainTest(unittest.TestCase):
     def counter(self, size, impl_offset):
         """A domain of `size` ints; the implementation adds `impl_offset` to the right answer."""
