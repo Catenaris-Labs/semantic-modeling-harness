@@ -34,7 +34,6 @@ diffs), such as the realistic mistakes an agent can write for this code.
 from __future__ import annotations
 
 import difflib
-import marshal
 import os
 import re
 import shlex
@@ -379,14 +378,31 @@ def compiled_form(path: str, text: str) -> Optional[bytes]:
     ext = os.path.splitext(path)[1].lower()
     if ext == ".py":
         try:
-            return marshal.dumps(compile(text, os.path.basename(path), "exec"))
+            code = compile(text, os.path.basename(path), "exec")
         except (SyntaxError, ValueError):
             return None
+        return repr(_code_signature(code)).encode("utf-8")
     if ext in _C | _CXX and shutil.which("cc"):
         compiler = "cc" if ext in _C else "c++"
         proc = subprocess.run([compiler, "-S", "-O2", "-w", "-o", "-", path], capture_output=True)
         return proc.stdout if proc.returncode == 0 else None
     return None
+
+
+# What a code object does, without where it came from. Since Python 3.11 a
+# code object also records line and column positions, so `return True` and
+# `return (True)` differ byte for byte; positions cannot change behavior, so
+# they are left out. The exception table (3.11+) is kept: it is behavior.
+_CODE_FIELDS = ("co_code", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_flags",
+                "co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_name",
+                "co_exceptiontable")
+
+
+def _code_signature(code: object) -> tuple:
+    fields = tuple((f, getattr(code, f)) for f in _CODE_FIELDS if hasattr(code, f))
+    consts = tuple(_code_signature(c) if hasattr(c, "co_code") else (type(c).__name__, repr(c))
+                   for c in getattr(code, "co_consts"))
+    return fields + (("co_consts", consts),)
 
 
 # --- reachability --------------------------------------------------------------

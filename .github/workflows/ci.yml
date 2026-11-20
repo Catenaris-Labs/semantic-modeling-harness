@@ -14,7 +14,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" }
           - { os: ubuntu-latest, python: "3.12" }
           - { os: ubuntu-latest, python: "3.14" }
           - { os: macos-latest, python: "3.12" }
@@ -37,6 +36,32 @@ jobs:
           node --version
           cc --version | head -1
           patch --version | head -1
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Install as a package and run an example
+        run: |
+          python3 -m pip install .
+          smh --version
+          smh check examples/gate/smh.json
+
+  oldest-python:
+    # setup-python no longer offers 3.9 on current Ubuntu, so test the oldest
+    # supported version in the official Python image instead.
+    name: Python 3.9 in python:3.9 container
+    runs-on: ubuntu-latest
+    container: python:3.9-bookworm
+    env:
+      SMH_CI: "1"
+      SMH_CI_SKIP: lake
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq nodejs patch > /dev/null
+          python3 --version
+          node --version
+          cc --version | head -1
       - name: Tests
         run: python3 -m unittest discover -s tests -v
       - name: Install as a package and run an example

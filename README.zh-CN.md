@@ -337,5 +337,5 @@ python3 -m unittest discover -s tests
 
 CI（`.github/workflows/ci.yml`）在每次推送到 `main` 和每个 pull request 时运行：
 
-- 在 Linux 上用 Python 3.9、3.12、3.14，在 macOS 上用 3.12 跑测试，要求必须有 Node 和 C 编译器；然后按包安装一次，并跑一个示例检查；
+- 在 Linux 上用 Python 3.12、3.14，在 macOS 上用 3.12，并在 `python:3.9` 容器里用最低支持的 3.9 跑测试，要求必须有 Node 和 C 编译器；然后按包安装一次，并跑一个示例检查；
 - 一个 Lean 任务：按 `lean/lean-toolchain` 安装工具链，构建库和所有示例的模型，只要有证明留着 `sorry` 就失败，最后跑 Lean 相关测试。

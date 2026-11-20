@@ -337,5 +337,5 @@ Tests that need `node`, a C compiler, `patch` or Lean skip themselves when the t
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
 
-- the tests on Python 3.9, 3.12 and 3.14 on Linux and 3.12 on macOS, with Node and a C compiler required, then a package install and an example check;
+- the tests on Python 3.12 and 3.14 on Linux, 3.12 on macOS, and 3.9 (the oldest supported) in the `python:3.9` container, with Node and a C compiler required, then a package install and an example check;
 - a Lean job that installs the toolchain from `lean/lean-toolchain`, builds the library and every example's model, fails if any proof is left as `sorry`, and runs the Lean tests.

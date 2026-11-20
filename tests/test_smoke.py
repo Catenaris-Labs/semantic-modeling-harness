@@ -499,6 +499,18 @@ class MutantGenerationTest(unittest.TestCase):
         self.assertIn((3, "not dropped"), found)
         self.assertIn((4, "statement deleted"), found)
 
+    def test_equivalence_ignores_positions_but_not_behavior(self):
+        # Python 3.11+ records column positions in code objects; they must not
+        # make an equivalent mutant look different.
+        from smh.mutate import compiled_form
+        base = "def f(x):\n    def g():\n        return x\n    return True\n"
+        same = "def f(x):\n    def g():\n        return (x)\n    return (True)\n"
+        other = "def f(x):\n    def g():\n        return x\n    return False\n"
+        nested = "def f(x):\n    def g():\n        return x + 1\n    return True\n"
+        self.assertEqual(compiled_form("m.py", base), compiled_form("m.py", same))
+        self.assertNotEqual(compiled_form("m.py", base), compiled_form("m.py", other))
+        self.assertNotEqual(compiled_form("m.py", base), compiled_form("m.py", nested))
+
     def test_line_range_limits_the_mutants(self):
         from smh.mutate import mutants
         text = open(os.path.join(GATE, "impl_python.py"), encoding="utf-8").read()
