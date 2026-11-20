@@ -66,7 +66,7 @@ class MutateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.gate = os.path.join(self.tmp, "gate")
-        shutil.copytree(GATE, self.gate, ignore=shutil.ignore_patterns("lean", "__pycache__"))
+        shutil.copytree(GATE, self.gate, ignore=shutil.ignore_patterns("lean", "__pycache__", "target"))
         self.source = os.path.join(self.gate, "impl_python.py")
         with open(self.source, encoding="utf-8") as f:
             self.original = f.read()
@@ -343,6 +343,90 @@ class MutateShrinkTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("KILLED    utf16.diff", result.stdout)
         self.assertNotIn("(shrunk)", result.stdout)
+
+
+class LanguageTest(unittest.TestCase):
+    """TypeScript and Rust in mutation testing."""
+
+    def test_typescript_and_rust_generics_and_macros_are_not_operators(self):
+        from smh.mutate import mutants
+        ts = "function f(xs: Array<number>): Map<string, number> {\n  return xs.length < 3 ? new Map() : m\n}\n"
+        ops = {(m.line, m.operator) for m in mutants("x.ts", ts)}
+        self.assertEqual([o for o in ops if o[1] in ("< to <=", "> to >=")], [(2, "< to <=")])
+        self.assertIn((2, "statement deleted"), {(m.line, m.operator) for m in mutants("x.ts", "x = 1\ny = 2\n")})
+        rs = ("fn f<'a>(xs: &'a Vec<u8>) -> bool {\n    let c = '<';\n    println!(\"{}\", xs.len() > 2);\n"
+              "    !xs.is_empty() && xs.len() < 9\n}\n")
+        found = {(m.line, m.operator) for m in mutants("x.rs", rs)}
+        self.assertIn((3, "> to >="), found)
+        self.assertIn((4, "< to <="), found)
+        self.assertIn((4, "! dropped"), found)
+        self.assertNotIn((1, "< to <="), found)      # generics and a lifetime
+        self.assertNotIn((2, "< to <="), found)      # a character literal
+        self.assertNotIn((3, "! dropped"), found)    # a macro call
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_typescript_syntax_check(self):
+        from smh.mutate import syntax_error
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.ts")
+            for text, ok in (("export const f = (x: number): number => x + 1\n", True),
+                             ("export const f = (x: number): number => x +\n", False)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(syntax_error(path, text) is None, ok, text)
+
+    @unittest.skipUnless(shutil.which("rustc"), "rustc is not installed")
+    def test_rust_equivalence_compares_assembly(self):
+        from smh.mutate import compiled_form
+        base = "pub fn f(x: u32) -> bool {\n    x < 3\n}\n"
+        spaced = "pub fn f(x: u32) -> bool {\n    x <  3\n}\n"
+        other = "pub fn f(x: u32) -> bool {\n    x <= 3\n}\n"
+        forms = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, text in enumerate((base, spaced, other)):
+                d = os.path.join(tmp, str(i))          # different paths, as in the workers' copies
+                os.makedirs(d)
+                with open(os.path.join(d, "lib.rs"), "w", encoding="utf-8") as f:
+                    f.write(text)
+                forms.append(compiled_form(os.path.join(d, "lib.rs"), text))
+        self.assertIsNotNone(forms[0])
+        self.assertEqual(forms[0], forms[1])
+        self.assertNotEqual(forms[0], forms[2])
+
+
+@unittest.skipUnless(shutil.which("patch"), "patch is not installed")
+class LanguageMutateTest(unittest.TestCase):
+    """smh mutate on the gate's TypeScript and Rust versions, in a copy."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.gate = os.path.join(self.tmp, "gate")
+        shutil.copytree(GATE, self.gate, ignore=shutil.ignore_patterns("lean", "__pycache__", "target"))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_typescript(self):
+        source = os.path.join(self.gate, "impl_ts", "gate.ts")
+        result = smh("mutate", os.path.join(self.gate, "smh.json"), "--impl", "typescript", "--source", source)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("the check kills 8 of 8 valid mutants", result.stdout)
+
+    @unittest.skipUnless(CARGO, "cargo is not installed")
+    def test_rust_with_a_build_in_each_copy(self):
+        # No binary yet: --build makes it before the unmutated check, and each
+        # worker builds into its own empty target/.
+        source = os.path.join(self.gate, "impl_rust", "src", "lib.rs")
+        report = os.path.join(self.tmp, "rs.json")
+        result = smh("mutate", os.path.join(self.gate, "smh.rust.json"), "--impl", "rust", "--source", source,
+                     "--build", "cargo build --release --quiet --manifest-path impl_rust/Cargo.toml",
+                     "--jobs", "2", "--report", report)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(report, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["score"]["invalid"], 0)
+        self.assertEqual(data["score"]["detected"], data["score"]["valid"])
+        self.assertTrue(data["score"]["valid"] >= 4)
+        self.assertEqual(data["run"]["workers"], 2)
 
 
 if __name__ == "__main__":

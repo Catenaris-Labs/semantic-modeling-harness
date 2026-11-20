@@ -63,11 +63,19 @@ _LINE_COMMENT = {".py": ("#",), ".rb": ("#",), ".sh": ("#",)}
 _C_LIKE_COMMENT = ("//",)
 
 
+# Rust: a quote that starts a character literal ('x', '\n', '\u{1F600}'); any
+# other quote starts a lifetime or a label ('a, 'outer). And raw strings,
+# r"..." or r#"..."# (also b"r..."), which end at a quote and as many #.
+_RUST_CHAR = re.compile(r"'(\\[^']{1,10}|[^\\'\n])'")
+_RUST_RAW = re.compile(r'b?r(#*)"')
+
+
 def code_mask(text: str, ext: str) -> List[bool]:
     """For each character: True when it is code, False inside a comment or string."""
     line_comments = _LINE_COMMENT.get(ext, _C_LIKE_COMMENT)
     block = ext not in _LINE_COMMENT       # /* ... */ in C-like languages
     triple = ext == ".py"                  # Python's """...""" and '''...'''
+    rust = ext == ".rs"
     mask = [True] * len(text)
     i, n = 0, len(text)
     while i < n:
@@ -87,6 +95,14 @@ def code_mask(text: str, ext: str) -> List[bool]:
         elif block and text.startswith("/*", i):
             j = text.find("*/", i + 2)
             j = n if j < 0 else j + 2
+        elif rust and text[i] == "'" and not _RUST_CHAR.match(text, i):
+            i += 1                         # a lifetime or a label: code
+            continue
+        elif rust and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and _RUST_RAW.match(text, i):
+            hashes = _RUST_RAW.match(text, i).group(1)
+            start = text.index('"', i) + 1
+            j = text.find('"' + hashes, start)
+            j = n if j < 0 else j + 1 + len(hashes)
         elif triple and text.startswith(('"""', "'''"), i):
             q = text[i:i + 3]
             j = text.find(q, i + 3)
@@ -168,7 +184,7 @@ def _deletions(path: str, text: str, mask: List[bool], line_starts: List[int]) -
             # JavaScript may leave semicolons out: a line is a whole statement
             # unless it, or the next line, shows that the expression goes on.
             # (Mutants are syntax-checked with node, so a wrong guess is invalid.)
-            if ext not in _JS or code.endswith(_JS_CONTINUES):
+            if ext not in _JS | _TS or code.endswith(_JS_CONTINUES):
                 continue
             following = next((c.strip() for c in codes[no:] if c.strip()), "")
             if following.startswith(_JS_CONTINUED):
@@ -194,6 +210,18 @@ def parse_source(spec: str) -> Tuple[str, Optional[Tuple[int, int]]]:
     return spec, None
 
 
+def _not_an_operator(ext: str, name: str, text: str, s: int, e: int) -> bool:
+    """Matches that are syntax rather than an operator, in languages with
+    generics and macros: `Vec<u8>` and `Array<number>` (comparisons are
+    written with spaces around them, as rustfmt and prettier do), and Rust
+    macro calls such as `println!(`."""
+    if ext in _RS | _TS and name in ("< to <=", "> to >="):
+        return not (s > 0 and text[s - 1].isspace() and e < len(text) and text[e].isspace())
+    if ext in _RS and name == "! dropped":
+        return s > 0 and (text[s - 1].isalnum() or text[s - 1] == "_")
+    return False
+
+
 def mutants(path: str, text: str, lines: Optional[Tuple[int, int]] = None) -> List[Mutant]:
     """Every single-change mutant of `text`, in source order, without duplicates."""
     ext = os.path.splitext(path)[1].lower()
@@ -204,7 +232,7 @@ def mutants(path: str, text: str, lines: Optional[Tuple[int, int]] = None) -> Li
     for name, pattern, repl in OPERATORS:
         for m in re.finditer(pattern, text):
             s, e = m.start(), m.end()
-            if not all(mask[s:e]):
+            if not all(mask[s:e]) or _not_an_operator(ext, name, text, s, e):
                 continue
             line = _line_of(line_starts, s)
             if lines and not (lines[0] <= line <= lines[1]):
@@ -370,16 +398,35 @@ def _first_change(old: str, new: str) -> Tuple[int, str, str]:
 # --- validity and equivalence ------------------------------------------------
 
 _JS = {".js", ".mjs", ".cjs"}
+_TS = {".ts", ".mts", ".cts"}
 _C = {".c"}
 _CXX = {".cc", ".cpp", ".cxx"}
+_RS = {".rs"}
+
+# Checks TypeScript syntax with Node's own type stripper (Node 22.13+), then
+# the remaining JavaScript with `node --check`.
+_TS_CHECK = r"""
+const fs = require("fs"), os = require("os"), path = require("path"), cp = require("child_process");
+const file = process.argv[1];
+let js;
+try {
+  js = require("node:module").stripTypeScriptTypes(fs.readFileSync(file, "utf8"));
+} catch (e) { console.error(String(e.message).split("\n")[0]); process.exit(1); }
+const out = path.join(os.tmpdir(), `smh-ts-${process.pid}${file.endsWith(".cts") ? ".cjs" : ".mjs"}`);
+fs.writeFileSync(out, js);
+const r = cp.spawnSync(process.execPath, ["--check", out], { encoding: "utf8" });
+fs.unlinkSync(out);
+if (r.status !== 0) { console.error((r.stderr || "").trim().split("\n").filter(Boolean).pop() || "syntax error"); process.exit(1); }
+"""
 
 
 def syntax_error(path: str, text: str) -> Optional[str]:
     """Why `text` (already written to `path`) does not parse, or None.
 
-    Python is compiled in process; JavaScript is checked with `node --check`
-    and C/C++ with `cc -fsyntax-only` when those are installed. Other
-    languages are not checked here; use --build for them.
+    Python is compiled in process; JavaScript is checked with `node --check`,
+    TypeScript with Node's type stripper, and C/C++ with `cc -fsyntax-only`,
+    when those are installed. Other languages, Rust included, are not checked
+    here: use --build for them (`cargo build`).
     """
     ext = os.path.splitext(path)[1].lower()
     if ext == ".py":
@@ -390,6 +437,8 @@ def syntax_error(path: str, text: str) -> Optional[str]:
         return None
     if ext in _JS and shutil.which("node"):
         cmd = ["node", "--check", path]
+    elif ext in _TS and shutil.which("node"):
+        cmd = ["node", "--no-warnings", "-e", _TS_CHECK, path]
     elif ext in _C | _CXX and shutil.which("cc"):
         cmd = ["cc", "-fsyntax-only", "-w", path] if ext in _C else ["c++", "-fsyntax-only", "-w", path]
     else:
@@ -416,8 +465,21 @@ def compiled_form(path: str, text: str) -> Optional[bytes]:
         return repr(_code_signature(code)).encode("utf-8")
     if ext in _C | _CXX and shutil.which("cc"):
         compiler = "cc" if ext in _C else "c++"
-        proc = subprocess.run([compiler, "-S", "-O2", "-w", "-o", "-", path], capture_output=True)
+        # Compiled from its own directory by base name: the file name lands in
+        # the assembly, and copies of the project sit at other paths.
+        proc = subprocess.run([compiler, "-S", "-O2", "-w", "-o", "-", os.path.basename(path)],
+                              capture_output=True, cwd=os.path.dirname(os.path.abspath(path)))
         return proc.stdout if proc.returncode == 0 else None
+    if ext in _RS and shutil.which("rustc"):
+        # A file that compiles on its own as a library (no `crate::` paths or
+        # dependencies); other Rust files get no equivalence check. One codegen
+        # unit, so the assembly is one stream; link-dead-code, since small
+        # public functions are otherwise left to the crates that inline them.
+        proc = subprocess.run(["rustc", "--edition", "2021", "--crate-type", "lib", "--crate-name", "smh_eq", "-O",
+                               "-C", "codegen-units=1", "-C", "link-dead-code", "--emit", "asm=-", "-A", "warnings",
+                               os.path.basename(path)],
+                              capture_output=True, cwd=os.path.dirname(os.path.abspath(path)))
+        return proc.stdout if proc.returncode == 0 and proc.stdout else None
     return None
 
 
@@ -442,7 +504,8 @@ def _code_signature(code: object) -> tuple:
 # A statement that stops the program at once, per language. In Python it is a
 # BaseException, so a probe's `except Exception` does not swallow it.
 _CRASH = {".py": "raise SystemExit(97)", ".js": "process.exit(97);", ".mjs": "process.exit(97);",
-          ".cjs": "process.exit(97);", ".ts": "process.exit(97);", ".c": "__builtin_trap();",
+          ".cjs": "process.exit(97);", ".ts": "process.exit(97);", ".mts": "process.exit(97);",
+          ".cts": "process.exit(97);", ".c": "__builtin_trap();",
           ".cc": "__builtin_trap();", ".cpp": "__builtin_trap();", ".cxx": "__builtin_trap();",
           ".java": "System.exit(97);", ".go": 'panic("smh: reached")', ".rs": "std::process::exit(97);"}
 _CONTINUES = ("elif", "else", "except", "finally", "case", "default", "}", "catch")
@@ -556,6 +619,9 @@ def run(candidates: List[Candidate], check: Callable[[bool, bool], Outcome],
         with open(p, encoding="utf-8", newline="") as f:
             originals[p] = f.read()
     original_forms = {p: compiled_form(p, originals[p]) for p in paths}
+    # A checker that rejects the unchanged file (TypeScript enums, which
+    # Node's type stripping cannot handle) would mark every mutant invalid.
+    checkable = {p for p in paths if syntax_error(p, originals[p]) is None}
     results: List[Optional[Dict[str, object]]] = [None] * len(candidates)
     lock = threading.Lock()
     queue = iter(range(len(candidates)))
@@ -574,7 +640,7 @@ def run(candidates: List[Candidate], check: Callable[[bool, bool], Outcome],
                     k = next(queue, None)
                 if k is None:
                     return
-                results[k] = _try(candidates[k], guards, original_forms, worker.check, worker.build)
+                results[k] = _try(candidates[k], guards, original_forms, worker.check, worker.build, checkable)
                 with lock:
                     done[0] += 1
                     if progress:
@@ -585,11 +651,17 @@ def run(candidates: List[Candidate], check: Callable[[bool, bool], Outcome],
 
     if len(workers) == 1:
         work(workers[0])
+        # Built in place: the last build was of a mutant (or a reach probe).
+        # Build the restored code again, so later checks run the original.
+        if workers[0].build is not None:
+            error = workers[0].build()
+            if error is not None:
+                raise ValueError(f"the restored code does not build: {error}")
     elif "fork" in multiprocessing.get_all_start_methods():
         # Processes, not threads: comparing a run's answers is Python work,
         # and threads would take turns on it. Forked children share the
         # closures without pickling them.
-        for k, record in _run_forked(candidates, workers, paths, original_forms):
+        for k, record in _run_forked(candidates, workers, paths, original_forms, checkable):
             results[k] = record
             done[0] += 1
             if progress:
@@ -603,7 +675,7 @@ def run(candidates: List[Candidate], check: Callable[[bool, bool], Outcome],
 
 
 def _run_forked(candidates: List[Candidate], workers: List[Worker], paths: List[str],
-                original_forms: Dict[str, Optional[bytes]]):
+                original_forms: Dict[str, Optional[bytes]], checkable: set):
     """Yield (index, record) as forked workers finish candidates."""
     ctx = multiprocessing.get_context("fork")
     tasks, out = ctx.Queue(), ctx.Queue()
@@ -623,7 +695,7 @@ def _run_forked(candidates: List[Candidate], workers: List[Worker], paths: List[
                 k = tasks.get()
                 if k is None:
                     break
-                out.put((k, _try(candidates[k], guards, original_forms, worker.check, worker.build)))
+                out.put((k, _try(candidates[k], guards, original_forms, worker.check, worker.build, checkable)))
         except BaseException:
             out.put((-1, traceback.format_exc()))
         finally:
@@ -660,13 +732,15 @@ def _run_forked(candidates: List[Candidate], workers: List[Worker], paths: List[
 
 
 def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict[str, Optional[bytes]],
-         check: Callable[[bool, bool], Outcome], build: Optional[Callable[[], Optional[str]]]) -> Dict[str, object]:
+         check: Callable[[bool, bool], Outcome], build: Optional[Callable[[], Optional[str]]],
+         checkable: Optional[set] = None) -> Dict[str, object]:
     record: Dict[str, object] = {"label": cand.label, "path": cand.path, "line": cand.line, "column": cand.column,
                                  "before": cand.before, "after": cand.after, "patch": cand.patch}
     try:
         for p, text in cand.texts.items():
             guards[p].write(text)
         invalid = next((f"{os.path.basename(p)}: {e}" for p, t in cand.texts.items()
+                        if checkable is None or p in checkable
                         for e in [syntax_error(guards[p].path, t)] if e), None)
         if invalid is None and build is not None:
             invalid = build()
@@ -689,12 +763,13 @@ def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict
         record["example"] = outcome.example
         record["exampleShrunk"] = outcome.shrunk
     if outcome.status == "survived":
-        record["reach"] = _reach(cand, guards, check)
+        record["reach"] = _reach(cand, guards, check, build)
     return record
 
 
 def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
-           check: Callable[[bool, bool], Outcome]) -> Dict[str, object]:
+           check: Callable[[bool, bool], Outcome],
+           build: Optional[Callable[[], Optional[str]]] = None) -> Dict[str, object]:
     """Does any case run the survivor's line? Crash there and see whether the check notices."""
     guard = guards.get(os.path.abspath(cand.path))
     if guard is None:
@@ -704,7 +779,7 @@ def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
         return {"reached": None, "detail": "unknown: no crash statement for this language or line"}
     try:
         guard.write(probe)
-        if syntax_error(guard.path, probe):
+        if syntax_error(guard.path, probe) or (build is not None and build() is not None):
             return {"reached": None, "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
         outcome = check(True, False)
     finally:

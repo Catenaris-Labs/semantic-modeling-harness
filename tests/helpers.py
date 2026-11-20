@@ -19,7 +19,14 @@ LAKE = shutil.which("lake") or (os.path.expanduser("~/.elan/bin/lake")
 # missing, which is convenient locally but would let CI pass while testing
 # less. With SMH_CI=1 every tool is required, except those listed in
 # SMH_CI_SKIP (comma-separated, e.g. "lake" for a job without Lean).
-_TOOLS = {"node": shutil.which("node"), "cc": shutil.which("cc"), "patch": shutil.which("patch"), "lake": LAKE}
+# rustup installs into ~/.cargo/bin without touching PATH; put it on PATH for
+# the tests and the subjects they start.
+_CARGO_BIN = os.path.expanduser("~/.cargo/bin")
+if not shutil.which("cargo") and os.path.exists(os.path.join(_CARGO_BIN, "cargo")):
+    os.environ["PATH"] = _CARGO_BIN + os.pathsep + os.environ.get("PATH", "")
+CARGO = shutil.which("cargo")
+_TOOLS = {"node": shutil.which("node"), "cc": shutil.which("cc"), "patch": shutil.which("patch"), "lake": LAKE,
+          "cargo": CARGO}
 if os.environ.get("SMH_CI") == "1":
     _skip = set(filter(None, os.environ.get("SMH_CI_SKIP", "").split(",")))
     _missing = [t for t, found in _TOOLS.items() if not found and t not in _skip]

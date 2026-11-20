@@ -152,8 +152,9 @@ check on each. The check must pass on the unchanged code first.
 - Outcomes: `killed`, `crashed`, `timeout`, `fixes-known` (all detected),
   `survived`,
   `invalid` (does not parse/build: Python compiled in process, JavaScript
-  `node --check`, C/C++ `cc -fsyntax-only`, or `--build CMD` exiting non-zero)
-  and `equivalent` (same Python bytecode or same C assembly at `-O2`). The
+  `node --check`, TypeScript with Node's type stripper, C/C++
+  `cc -fsyntax-only`, or `--build CMD` exiting non-zero) and `equivalent`
+  (same Python bytecode, or the same optimized C or Rust assembly). The
   score is detected / (killed + crashed + timeout + fixes-known + survived).
   `fixes-known` (with `--baseline`): no new failure, but known differences
   no longer occur; the detail says how many and `example` shows one. Such a
@@ -169,7 +170,17 @@ check on each. The check must pass on the unchanged code first.
   time (it says so). Subjects run with `PYTHONDONTWRITEBYTECODE=1`, so a
   stale `.pyc` never stands in for a mutant.
 - Statement deletion: Python statements, C-like statements ending in `;`,
-  and JavaScript lines that are whole statements without one.
+  and JavaScript or TypeScript lines that are whole statements without one.
+- TypeScript and Rust: `<` and `>` are mutated only with spaces around them
+  (comparisons as formatters write them), not in `Vec<u8>` or
+  `Array<number>`; Rust macro calls (`println!`) keep their `!`.
+- Rust needs `--build "cargo build --release"` (smh does not check Rust
+  syntax itself): smh builds the unchanged code first, then each mutant, and
+  each parallel worker builds into its own empty `target/` (the first build
+  in each compiles the dependencies). Equivalence compares the optimized
+  assembly of the mutated file when it compiles on its own (no `crate::`
+  paths or dependencies). Release builds wrap on integer overflow where debug
+  builds panic: say which one you check.
 - Each survivor gets a reach diagnosis: smh inserts a crash at its line
   (`raise SystemExit(97)`, `process.exit(97);`, `__builtin_trap();`, ...) and
   reruns the check. `reached: false` means no case runs the line. `reached:
@@ -285,6 +296,68 @@ for line in sys.stdin:
         answer = {"id": case["id"], "error": type(e).__name__}
     print(json.dumps(answer))
 ```
+
+### For one call (TypeScript)
+
+Node 22.18 or later runs `.ts` files directly (it strips the types; enums
+and namespaces need `node --experimental-transform-types`). Read all of
+stdin, then answer each line (`readline` is fine too):
+
+```typescript
+import { thing } from './thing.ts'    // the real code
+
+let text = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk: string) => { text += chunk })
+process.stdin.on('end', () => {
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue
+    const { id, input } = JSON.parse(line) as { id: number, input: { a: number, b: string } }
+    try {
+      console.log(JSON.stringify({ id, output: { result: thing(input.a, input.b) } }))
+    } catch (e) {
+      console.log(JSON.stringify({ id, error: (e as Error).constructor.name }))
+    }
+  }
+})
+```
+
+Run it as `node probe.ts`.
+
+### For one call (Rust)
+
+A binary in the crate under test, with `serde` and `serde_json`
+(`examples/gate/impl_rust`):
+
+```rust
+use serde::Deserialize;
+use std::io::{self, BufRead, Write};
+
+#[derive(Deserialize)]
+struct Case { id: i64, input: Input }
+
+#[derive(Deserialize)]
+struct Input { a: u32, b: String }
+
+fn main() {
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        if line.trim().is_empty() { continue; }
+        let case: Case = serde_json::from_str(&line).unwrap();
+        let answer = match mycrate::thing(case.input.a, &case.input.b) {   // the real code
+            Ok(result) => serde_json::json!({"id": case.id, "output": {"result": result}}),
+            Err(e) => serde_json::json!({"id": case.id, "error": format!("{:?}", e)}),
+        };
+        writeln!(out, "{}", answer).unwrap();
+    }
+}
+```
+
+Build it (`cargo build --release`) and use the binary as the command
+(`"impl_rust/target/release/probe"`). A panic ends the process: smh then
+names the input that crashes it. To report a panic as an `error` instead,
+wrap the call in `std::panic::catch_unwind`.
 
 ## Lean templates
 
@@ -403,7 +476,7 @@ Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 
 | Example | Shows |
 |---|---|
-| `examples/gate` | one model, implementations in Python, JavaScript and C; a Lean model with proofs (`lean/`, `smh.lean.json`); realistic bug patches for `smh mutate --patch` (`bugs/`) |
+| `examples/gate` | one model, implementations in Python, JavaScript, TypeScript, C and Rust (`smh.rust.json`, after `cargo build --release` in `impl_rust/`); a Lean model with proofs (`lean/`, `smh.lean.json`); realistic bug patches for `smh mutate --patch` (`bugs/`) |
 | `examples/dispatch` | judge mode: several correct answers; a Lean `Spec` judge (`smh.lean.json`) |
 | `examples/approvals` | stateful sequences of unbounded length, shrinking |
 | `examples/preview` | unbounded strings and integers; a UTF-16 bug found and shrunk |
@@ -651,8 +724,9 @@ The workflow in `SKILL.md` points here as "→ G: section".
    code reports errors. A crashed mutant's detail ends with the last line of
    its stderr (often an exception when the module loads).
    Point `--source` at lines the implementation runs for this unit, not the
-   probe or the model. Use `--build` for languages other than Python,
-   JavaScript and C, so mutants that do not build count as invalid.
+   probe or the model. Use `--build` for Rust and for languages other
+   than Python, JavaScript, TypeScript and C, so mutants that do not build
+   count as invalid.
 4. **Known differences.** `smh mutate` needs a check that passes on the
    unchanged code. With known, classified differences, pass the saved report
    as `--baseline`; do not narrow the domain or write a precondition to hide

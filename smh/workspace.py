@@ -21,6 +21,10 @@ from typing import Iterable, List, Optional
 # Linked rather than copied, unless they hold a file to mutate.
 LINKED = {".git", ".hg", ".svn", "node_modules", ".lake", ".venv", "venv", "env", "target", "build", "dist",
           ".tox", ".mypy_cache", ".pytest_cache", ".gradle", ".idea", ".vscode"}
+# Build output. With a build command, each copy builds into its own, empty
+# one: several builds into one linked directory would overwrite each other's
+# binaries (and cargo would serialize them on its lock).
+BUILD_OUTPUT = {"target", "build", "dist"}
 # Left out: caches that would otherwise be shared between copies.
 SKIPPED = {"__pycache__"}
 # A copy larger than this is not worth making for each worker.
@@ -78,7 +82,7 @@ def _walk(src: str, needed: set, heavy: bool = False):
             yield entry.path, "file"
 
 
-def _copy(src: str, dst: str, needed: set, heavy: bool = False) -> None:
+def _copy(src: str, dst: str, needed: set, heavy: bool = False, fresh_builds: bool = False) -> None:
     os.makedirs(dst, exist_ok=True)
     for entry in os.scandir(src):
         target = os.path.join(dst, entry.name)
@@ -87,10 +91,12 @@ def _copy(src: str, dst: str, needed: set, heavy: bool = False) -> None:
         elif entry.is_dir():
             if entry.name in SKIPPED:
                 continue
-            if _linked(entry, needed, heavy):
+            if fresh_builds and not heavy and entry.name in BUILD_OUTPUT and entry.path not in needed:
+                os.makedirs(target)
+            elif _linked(entry, needed, heavy):
                 os.symlink(entry.path, target)
             else:
-                _copy(entry.path, target, needed, heavy or entry.name in LINKED)
+                _copy(entry.path, target, needed, heavy or entry.name in LINKED, fresh_builds)
         else:
             shutil.copy2(entry.path, target)
 
@@ -99,10 +105,11 @@ class Copies:
     """`count` copies of `root`, removed on exit. `path(i, p)` maps an original
     path under `root` to its place in copy i."""
 
-    def __init__(self, root: str, count: int, keep: List[str]):
+    def __init__(self, root: str, count: int, keep: List[str], fresh_builds: bool = False):
         self.root = root
         self.count = count
         self.keep = keep
+        self.fresh_builds = fresh_builds
         self.dir: Optional[str] = None
         self.dirs: List[str] = []
 
@@ -112,7 +119,7 @@ class Copies:
         try:
             for i in range(self.count):
                 d = os.path.join(self.dir, str(i), os.path.basename(self.root) or "root")
-                _copy(self.root, d, needed)
+                _copy(self.root, d, needed, fresh_builds=self.fresh_builds)
                 self.dirs.append(d)
         except BaseException:
             shutil.rmtree(self.dir, ignore_errors=True)

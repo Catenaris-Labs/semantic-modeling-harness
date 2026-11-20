@@ -4,6 +4,7 @@
   "implementations": {
     "python": "python3 impl_python.py",
     "javascript": "node impl_js/probe.js",
-    "c": "python3 impl_c/probe.py"
+    "c": "python3 impl_c/probe.py",
+    "typescript": "node impl_ts/probe.ts"
   }
 }

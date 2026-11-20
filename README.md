@@ -25,11 +25,11 @@ subject → harness   {"id": 7, "output": {...}}
 
 Anything that can read a line of JSON and write a line of JSON can be plugged in. The semantic model and the implementations in every language are connected the same way, and the tool never needs to know what language is on the other side. See [docs/protocol.md](docs/protocol.md).
 
-`examples/gate` contains the same permission gate written three times, in Python, JavaScript and C, all checked against one semantic model.
+`examples/gate` contains the same permission gate written five times, in Python, JavaScript, TypeScript, C and Rust, all checked against one semantic model.
 
 ## Quick start
 
-Runs on macOS and Linux (Windows is not supported). Requires Python 3.9 or later, with no third-party dependencies. The examples also use `node` and `cc`, and the Lean examples use Lean 4.
+Runs on macOS and Linux (Windows is not supported). Requires Python 3.9 or later, with no third-party dependencies. The examples also use `node` (22.18 or later, which runs TypeScript) and `cc`, the Rust example uses `cargo`, and the Lean examples use Lean 4.
 
 ```bash
 python3 -m smh check examples/gate/smh.json
@@ -41,7 +41,10 @@ Output:
 ok        python: agrees with the semantic model on all 126 cases
 ok        javascript: agrees with the semantic model on all 126 cases
 ok        c: agrees with the semantic model on all 126 cases
+ok        typescript: agrees with the semantic model on all 126 cases
 ```
+
+The Rust version has its own config, since it is built first: `cargo build --release --manifest-path examples/gate/impl_rust/Cargo.toml`, then `python3 -m smh check examples/gate/smh.rust.json`.
 
 Now an implementation with a deliberate bug (an approved call skips the guards):
 
@@ -372,12 +375,12 @@ Only file paths, line numbers and text hashes are used, so this works for any la
 What smh is for, and what it deliberately is not:
 
 - **Users.** Agents first: the skill drives the work, and output and reports are made to be read and classified by an agent. People can read the README and run every command by hand.
-- **Code under test.** Any language can speak the protocol. Python, JavaScript/TypeScript and C get full support: probe templates, examples, and syntax and equivalence checks in mutation testing. Other languages use `--build` and hand-written bug patches.
+- **Code under test.** Any language can speak the protocol. Python, JavaScript, TypeScript, C and Rust get full support: probe templates, examples, and syntax and equivalence checks in mutation testing. Other languages use `--build` and hand-written bug patches.
 - **Semantic models.** Lean is the language for models: the `Smh` library is Lean-only, on Lean 4.36 with the core library (no Mathlib). A model in another language works with smh, but without a library or proofs.
 - **Behavior.** Functions, and state machines replayed from a fresh state. Time, randomness and outside services become inputs the probe fills in. Out of scope: concurrency and interleavings, performance, real I/O and networks, and memory safety (a C read past an array that happens to give the right value looks correct).
 - **Data.** Inputs and outputs are JSON values. Binary data travels as base64 or a list of byte values; objects shared between two places (aliasing) and cycles cannot be expressed.
 - **Size.** One function, class or module interface at a time; not whole services or systems.
-- **Mutation testing.** Built-in mutants for Python, JavaScript and C; other languages through hand-written patches and `--build`.
+- **Mutation testing.** Built-in mutants for Python, JavaScript, TypeScript, C and Rust (Rust with `--build "cargo build --release"`); other languages through hand-written patches and `--build`.
 - **Agents.** Claude Code, as a plugin or a skill. Other agents can read `skills/semantic-modeling/` as plain Markdown, untested.
 - **Platforms.** macOS and Linux, Python 3.9 or later.
 

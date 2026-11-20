@@ -391,6 +391,14 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         print(f"note: each mutant runs all {len(cases)} cases; --sample N makes mutation testing faster",
               file=sys.stderr)
 
+    # With a build command, build the unchanged code first, so the check below
+    # does not run a stale (or missing) binary.
+    if args.build:
+        proc = subprocess.run(shlex.split(args.build), cwd=st.base, capture_output=True, text=True)
+        if proc.returncode != 0:
+            lines = (proc.stderr or proc.stdout).strip().splitlines()
+            raise ValueError(f"--build fails on the unchanged code: {lines[-1] if lines else proc.returncode}")
+
     # The check must pass before mutants can say anything about it.
     started = time.monotonic()
     semantics = st.checker.run_semantics(cases)
@@ -493,7 +501,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         local = make_worker(st.base, lambda p: p)
         results = mutate_mod.run(candidates, local.check, local.build, progress)
     else:
-        with workspace_mod.Copies(root, workers_n, [p for c in candidates for p in c.texts]) as copies:
+        with workspace_mod.Copies(root, workers_n, [p for c in candidates for p in c.texts],
+                                  fresh_builds=bool(args.build)) as copies:
             workers = [make_worker(copies.path(i, st.base), lambda p, i=i: copies.path(i, p))
                        for i in range(workers_n)]
             results = mutate_mod.run(candidates, workers[0].check, workers[0].build, progress, workers)

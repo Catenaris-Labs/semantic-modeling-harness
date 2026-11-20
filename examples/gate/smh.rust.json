@@ -1,0 +1,7 @@
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "implementations": {
+    "rust": "impl_rust/target/release/probe"
+  }
+}

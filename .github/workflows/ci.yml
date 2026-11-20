@@ -36,6 +36,7 @@ jobs:
           node --version
           cc --version | head -1
           patch --version | head -1
+          cargo --version
       - name: Tests
         run: python3 -m unittest discover -s tests -v
       - name: Install as a package and run an example
@@ -52,13 +53,17 @@ jobs:
     container: python:3.9-bookworm
     env:
       SMH_CI: "1"
-      SMH_CI_SKIP: lake
+      SMH_CI_SKIP: lake,cargo
     steps:
       - uses: actions/checkout@v4
+      # Debian's Node is too old to run TypeScript; Rust is tested elsewhere.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Tools
         run: |
           apt-get update -qq
-          apt-get install -y -qq nodejs patch > /dev/null
+          apt-get install -y -qq patch > /dev/null
           python3 --version
           node --version
           cc --version | head -1

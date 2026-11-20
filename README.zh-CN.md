@@ -25,11 +25,11 @@
 
 只要能读一行 JSON、写一行 JSON，就能接入。语义模型和各种语言的实现用的是同一套接法，工具不需要知道对方是什么语言。详见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)。
 
-`examples/gate` 里同一个权限关卡写了三遍，分别用 Python、JavaScript 和 C，都对着同一个语义模型检查。
+`examples/gate` 里同一个权限关卡写了五遍，分别用 Python、JavaScript、TypeScript、C 和 Rust，都对着同一个语义模型检查。
 
 ## 快速开始
 
-支持 macOS 和 Linux（不支持 Windows）。需要 Python 3.9 以上，没有第三方依赖。例子另外用到 `node` 和 `cc`，Lean 的例子需要 Lean 4。
+支持 macOS 和 Linux（不支持 Windows）。需要 Python 3.9 以上，没有第三方依赖。例子另外用到 `node`（22.18 以上，可以直接运行 TypeScript）和 `cc`，Rust 的例子要用 `cargo`，Lean 的例子需要 Lean 4。
 
 ```bash
 python3 -m smh check examples/gate/smh.json
@@ -41,7 +41,10 @@ python3 -m smh check examples/gate/smh.json
 ok        python: agrees with the semantic model on all 126 cases
 ok        javascript: agrees with the semantic model on all 126 cases
 ok        c: agrees with the semantic model on all 126 cases
+ok        typescript: agrees with the semantic model on all 126 cases
 ```
+
+Rust 版本要先编译，所以单独放在一个配置里：先运行 `cargo build --release --manifest-path examples/gate/impl_rust/Cargo.toml`，再运行 `python3 -m smh check examples/gate/smh.rust.json`。
 
 再看一个故意写错的实现（审批通过后跳过了守卫）：
 
@@ -372,12 +375,12 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 smh 用来做什么，以及刻意不做什么：
 
 - **用户。** 以 agent 为主：由 skill 主导工作流程，命令输出和报告都按 agent 便于阅读和归类来设计。人可以读 README，所有命令也都能手动运行。
-- **被测代码。** 任何语言都可以接入协议。Python、JavaScript/TypeScript 和 C 有完整支持：有探针模板和示例，变异测试有语法检查和等价检测。其他语言用 `--build` 和手写的 bug 补丁。
+- **被测代码。** 任何语言都可以接入协议。Python、JavaScript、TypeScript、C 和 Rust 有完整支持：有探针模板和示例，变异测试有语法检查和等价检测。其他语言用 `--build` 和手写的 bug 补丁。
 - **语义模型。** 用 Lean 写：`Smh` 库只有 Lean 版本，基于 Lean 4.36 和核心库（不用 Mathlib）。用其他语言写的模型也能接入 smh，但没有库支持，也没有证明。
 - **行为。** 函数，以及从全新状态重放的状态机。时间、随机数、外部服务等依赖，由探针用输入里给定的值替换。不在范围内：并发和交错执行、性能、真实的 I/O 和网络、内存安全（C 代码越界读到碰巧正确的值，看起来就是对的）。
 - **数据。** 输入和输出都是 JSON 值。二进制数据用 base64 或字节值列表表示；同一个对象在两处出现（别名）以及循环引用都无法表达。
 - **规模。** 一次检查一个函数、一个类或一个模块的接口，不面向整个服务或系统。
-- **变异测试。** Python、JavaScript 和 C 有内置的自动变异；其他语言用手写的 bug 补丁和 `--build`。
+- **变异测试。** Python、JavaScript、TypeScript、C 和 Rust 有内置的自动变异（Rust 需要配合 `--build "cargo build --release"`）；其他语言用手写的 bug 补丁和 `--build`。
 - **Agent。** Claude Code，以插件或 skill 的形式。其他 agent 可以把 `skills/semantic-modeling/` 当普通 Markdown 读，但没有测试过。
 - **平台。** macOS 和 Linux，Python 3.9 以上。
 
