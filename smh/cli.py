@@ -122,6 +122,8 @@ def _setup(args: argparse.Namespace) -> _Setup:
     # --domain is relative to where smh runs; the config's "domain" to the config.
     domain_path = os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"])
     domain = Domain.load(domain_path)
+    if args.observe is not None:
+        domain.observe = [f for f in args.observe.split(",") if f]
     if semantics_cmd is not None and not domain.observe:
         raise ValueError('the semantic model is compared on the fields in the domain\'s "observe" list, '
                          'which is empty; list the fields, or use only a "judge"')
@@ -486,6 +488,8 @@ def main(argv: List[str] = None) -> int:
                    help='use this semantic model command instead of the config\'s (run in the config\'s directory)')
     p.add_argument("--judge", metavar="COMMAND", help='use this judge command instead of the config\'s')
     p.add_argument("--precondition", metavar="COMMAND", help='use this precondition command instead of the config\'s')
+    p.add_argument("--observe", metavar="FIELDS",
+                   help="compare these output fields (comma-separated) instead of the domain's \"observe\"")
     p.add_argument("--timeout", type=float,
                    help=f'seconds each subject run may take (default: the config\'s "timeout", '
                         f'else {DEFAULT_TIMEOUT:g})')
@@ -524,6 +528,8 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--semantics", metavar="COMMAND", help="use this semantic model command instead of the config's")
     p.add_argument("--judge", metavar="COMMAND", help="use this judge command instead of the config's")
     p.add_argument("--precondition", metavar="COMMAND", help="use this precondition command instead of the config's")
+    p.add_argument("--observe", metavar="FIELDS",
+                   help="compare these output fields (comma-separated) instead of the domain's \"observe\"")
     p.add_argument("--timeout", type=float, help="seconds the unmutated check may take")
     p.add_argument("--batch", type=int, metavar="N",
                    help=f"send cases to the subjects N at a time (default {DEFAULT_BATCH})")

@@ -398,6 +398,16 @@ class OverrideTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("on all 4 cases", result.stdout)
 
+    def test_observe_can_be_overridden(self):
+        # dispatch observes only "queued"; comparing "agent" too shows the two dispatchers differ.
+        result = smh("check", "examples/dispatch/smh.json", "--only", "highest-first",
+                     "--semantics", "python3 probe.py lowest", "--observe", "queued,agent")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("MISMATCH  highest-first", result.stdout)
+        same = smh("check", "examples/dispatch/smh.json", "--only", "highest-first",
+                   "--semantics", "python3 probe.py lowest", "--observe", "queued")
+        self.assertIn("ok        highest-first", same.stdout)
+
     def test_judge_can_be_overridden(self):
         result = smh("check", "examples/dispatch/smh.buggy.json", "--judge", "python3 -c pass")
         self.assertEqual(result.returncode, 2)
@@ -1044,6 +1054,10 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(first_difference(a, {"steps": [{}, {"runs": False}]}), "steps[2]")
         self.assertEqual(first_difference({"x": True}, {"x": 1}), "x")
         self.assertEqual(first_difference({"x": None}, {}), "x")
+
+    def test_error_against_value_points_at_the_step(self):
+        a = {"steps": [{"value": 1}]}
+        self.assertEqual(first_difference(a, {"steps": [{"error": "IndexError"}]}), "steps[0]")
 
     def test_unobserved_fields_are_ignored(self):
         self.assertEqual(self.check({"x": True, "debug": 1}, {"x": True}), [])

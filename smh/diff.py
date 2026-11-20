@@ -48,6 +48,8 @@ def first_difference(a: Any, b: Any, path: str = "") -> Optional[str]:
     if same(a, b):
         return None
     if isinstance(a, dict) and isinstance(b, dict):
+        if a and b and not set(a) & set(b):
+            return path    # different shapes, such as an error against a value
         for k in list(a) + [k for k in b if k not in a]:
             if k not in a or k not in b:
                 return f"{path}.{k}" if path else k

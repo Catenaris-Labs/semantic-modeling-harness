@@ -27,7 +27,7 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite`. |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one JSON object per line. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`) | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir>` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. |
 
@@ -204,7 +204,9 @@ Comparison is strict JSON equality on the observed fields: `true` differs from
 `1`, a missing field differs from `null`, `1` equals `1.0`. Two `error`
 answers agree.
 
-## Probe template for a sequence of steps
+## Probe templates
+
+### For a sequence of steps
 
 ```python
 import json, sys
@@ -225,7 +227,7 @@ for line in sys.stdin:
     print(json.dumps({"id": case["id"], "output": {"steps": out}}))
 ```
 
-## Probe template (Python)
+### For one call (Python)
 
 ```python
 import json, sys
@@ -336,3 +338,184 @@ Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 | `examples/approvals` | stateful sequences of unbounded length, shrinking |
 | `examples/preview` | unbounded strings and integers; a UTF-16 bug found and shrunk |
 | `examples/ringbuffer` | a precondition repairing push/pop sequences; a wrap-around bug; Lean model and precondition (`lean/`, `smh.lean.json`) |
+
+# Detailed guidance
+
+The workflow in `SKILL.md` points here as "→ G: section".
+
+## G: Rules
+
+- Number the rules (R1, R2, ...) so the model, the triage and the report can
+  cite them. Add a rule from reading the code only when docs or tests support
+  it.
+- If the docs or the standard cannot be read (offline, none exist), say so,
+  write the rules from what you know, mark which rest on memory, and treat
+  them as less certain in the report.
+- For a small function the model may end up shaped like the code anyway. That
+  is acceptable when the rules came from the docs; the defense is then typed
+  intermediate forms and theorems that state the rules independently of how
+  they are computed.
+
+## G: Domains
+
+- Most bugs show up on small inputs: start with short lists, few enum values
+  and small int ranges, so `smh check` is exhaustive. `smh count` gives the
+  size; keep exhaustive runs under roughly 100k cases as `smh count` counts
+  them (before any precondition), or use `--sample N`.
+- Then widen (drop `maxLen`, `{"int": [0, null]}`, strings without `maxLen`):
+  `check` generates distinct random cases from a seed and shrinks
+  counterexamples.
+- **Strings.** `{"string": {}}` draws letters, digits and boundary characters
+  only: no `/`, `.`, `,` or other separators. For structured text (paths, CSV,
+  URLs, commands) give an `alphabet` with the separators, two or more distinct
+  names (to tell which one an operation acted on), and the boundary characters
+  you want: an alphabet replaces the built-in ones. A character repeated in
+  the alphabet is drawn more often; enumeration is unchanged.
+- **Check the distribution.** Run `smh enumerate domain.json --sample 1000` and
+  count how often the patterns your rules are about occur (a `..` that cancels
+  a name, a pop after a wrap-around). If only a few percent, bias the alphabet,
+  add union `weights`, or rely on the exhaustive run.
+
+## G: Stateful code
+
+```json
+"steps": {"list": {"of": {"union": {"tag": "op", "cases": {
+  "grant": {"tool": {"enum": ["read", "write"]}},
+  "call":  {"tool": {"enum": ["read", "write"]}}}}}, "maxLen": 4}}
+```
+
+- Each case is a whole sequence replayed from a fresh state; the output has
+  one entry per step (`{"steps": [{}, {"runs": true}]}`), so a mismatch names
+  the first step that went wrong (`differs at steps[3].runs`).
+- A step that fails as specified behavior (`ValueError` on a closed file)
+  records `{"error": "ValueError"}` (the class name, not the message) as that
+  step's output, and the sequence goes on; the model answers the same way.
+  Use a whole-case `error` only when the sequence cannot continue.
+- Union `"weights"` make operations rarer: a `close` drawn as often as anything
+  else ends most random sequences early.
+
+## G: Preconditions
+
+- Add `"precondition": "<model command> precondition"` to the config. It
+  answers `{"valid": true}` or `{"valid": false, "reason": ...}`.
+- For stateful code, name the sequence with `"steps": "steps"` in the domain
+  and return the first forbidden step (`"step": k`): smh drops it and asks
+  again, so random sequences stay long and valid.
+- Do not encode validity in the domain by hand, and do not let the probe skip
+  invalid steps: both hide what the specification says.
+- Watch the `precondition:` line smh prints; if most inputs are invalid,
+  reshape the domain.
+- What the code does on invalid input is a separate question. If rejecting it
+  is specified (an error, an exception), check that separately, without the
+  precondition, with the model answering `error` for invalid inputs.
+
+## G: Several implementations
+
+- Ports, reimplementations, versions: check all against one model first. Show
+  for each difference how many cases differ and the smallest examples, even
+  when each implementation documents its own behavior.
+- The model check gives each one's differences from the model. To count how
+  they differ from each other, run one probe as the model, comparing every
+  field they output (a judged field is not in `observe`):
+  `smh check smh.json --only node --semantics "python3 probe_python.py" --observe steps,lists`.
+- Variants: give the model a command-line argument
+  (`def main (args : List String) : IO Unit`) and select it with
+  `--semantics "lean/.lake/build/bin/my-model python"`; `--domain` swaps the
+  domain file. No need for a config per variant.
+- When the strict model fails everywhere and you cannot ask, the labeled
+  variant (ground rule 7) is also what you break when showing the check can
+  fail.
+
+## G: Lean models
+
+- The definition you prove theorems about must be the one `main` serves; do
+  not use `@[implemented_by]`, `@[extern]` or `partial` in the model.
+- Lean's `Nat`/`Int` never overflow: for fixed-width code use
+  `UInt32`/`Int32`-style types or bound the domain, and say which.
+- Several correct answers, or a spec saying what an answer must satisfy: write
+  a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
+  `Smh.serveJudge` for reasons. Unique answers go in `observe` against
+  `semantics`, the rest to the judge; a config needs at least one. The judge
+  receives the implementation's whole output, including fields not in
+  `observe`; the semantic model only has to output the observed fields.
+- Preconditions: `Smh.servePrecondition`, with `Smh.firstForbidden init
+  allowed next steps` for a state machine (`examples/ringbuffer/lean`).
+- `Smh` uses Lean core only: no Mathlib (no `tauto`, `aesop`); `simp`,
+  `omega`, `decide`, `rcases` and core `List`/`String` lemmas are there. Its
+  first build writes `.lake/` inside the smh checkout's `lean/`; if you must
+  not touch that checkout, copy `lean/` into your work directory and point
+  `path` at the copy, or use the `git` dependency.
+- `sorry` is fine while drafting; list every one in the report.
+- A reference model in another language (when Lean is not set up yet) stays
+  as plain as possible; later list it as an implementation in a config whose
+  `semantics` is the Lean executable.
+
+## G: Tracing
+
+- `trace.json` is a list of entries, one per model definition:
+
+  ```json
+  [{"semantics": "runs", "source": {"path": "src/gate.c", "lines": [8, 20]}}]
+  ```
+
+  Paths are relative to `--root` or absolute. `smh trace pin` adds
+  `"sha256"` to each source and rewrites the file in its own formatting
+  (edit it with a JSON tool afterwards, not with `sed`). It prints the first
+  and last line of each span: check them, an off-by-one span pins silently
+  otherwise.
+- Code with no source on disk (built-ins, compiled dependencies): pin a
+  snapshot (`fn.toString()` in JavaScript, `inspect.getsource(fn)` in Python)
+  or a version string, and say that changes elsewhere will not be detected.
+- A model written from a document: name the document and its version. To pin
+  it, save the parts you used as a text file (a snapshot) and trace its lines.
+
+## G: Triage
+
+- Watch for `true` vs `1` (compared strictly), a missing field vs `null`,
+  integer overflow, string length in code points vs UTF-16 units vs bytes,
+  unordered collections, time and randomness.
+- Exhaustive runs are not shrunk and print only a few counterexamples. Write a
+  script over `report.json` that assigns every mismatch to one numbered rule
+  or to "unexplained"; report the counts per rule, the smallest example of
+  each, and zero unexplained. That script is analysis, so it may contain
+  logic.
+- Once everything is classified, save the report and pass it as `--baseline`
+  to later runs and to `smh mutate`.
+
+## G: Mutation testing
+
+1. **A wrong variant.** Break one rule in a model that currently passes for
+   that implementation (behind a flag) and confirm the check fails; report
+   how many cases. If it still passes, the domain or `observe` is too weak.
+   Run it with `--show 1` and without `--report`: it fails on many cases, and
+   the report would keep up to 10,000 of them.
+2. **Realistic bugs first.** Write 3–10 bugs the code could plausibly
+   contain, each a unified diff with a one-line description before it, in
+   `bugs/`: an off-by-one or hard-coded limit, overflow, Unicode length, a
+   missing null or empty case, ordering, a rule applied in the wrong place,
+   state kept or reset at the wrong time. Paths are relative to where smh runs
+   (`diff -u --label a/PATH --label b/PATH PATH new`, or `git diff`).
+   `smh mutate smh.json --impl NAME --patch bugs/one.diff --patch bugs/two.diff --report bugs.json`
+3. **Generated mutants** for breadth:
+   `smh mutate smh.json --impl NAME --source path/to/code.py:START-END --report mutants.json`.
+   Point `--source` at lines the implementation runs for this unit, not the
+   probe or the model. Use `--build` for languages other than Python,
+   JavaScript and C, so mutants that do not build count as invalid.
+4. **Known differences.** `smh mutate` needs a check that passes on the
+   unchanged code. With known, classified differences, pass the saved report
+   as `--baseline`; do not narrow the domain or write a precondition to hide
+   known bugs. An implementation with no editable source cannot be mutated:
+   say so and rely on the wrong variant and the other implementations.
+5. **Survivors.** Classify each by its reach diagnosis:
+   - not reached: widen the domain so some case runs the line; if no input to
+     this interface can reach it, it is equivalent for this check;
+   - reached but unseen: add the input that would show it (a longer list,
+     another value, a boundary), the missing `observe` field, or tighten the
+     judge. When the judge accepts any valid answer on purpose (a layout the
+     docs leave open), a mutant can still differ from the other
+     implementations: rerun it with one of them as `--semantics` and
+     `--observe` widened, and say which oracle killed it;
+   - equivalent: say why, or name what the harness cannot observe (a memory
+     error in C: a limit of the check, not a pass).
+   Report both scores and every survivor; a surviving realistic bug matters
+   more than a generated one.
