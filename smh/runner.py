@@ -55,7 +55,10 @@ def _text(data: Any) -> str:
 
 
 def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], timeout: float) -> _Run:
-    payload = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases)
+    # ASCII escapes keep every input on one line for any reader: Python's
+    # str.splitlines() and Node's readline also end lines at U+2028, U+2029
+    # and other characters that may appear raw in JSON strings.
+    payload = "".join(json.dumps(c, ensure_ascii=True) + "\n" for c in cases)
     try:
         proc = subprocess.run(shlex.split(command), input=payload, capture_output=True,
                               text=True, encoding="utf-8", cwd=cwd, timeout=timeout)
@@ -70,10 +73,19 @@ def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], tim
     return _Run(proc.returncode, proc.stdout, proc.stderr)
 
 
+def _lines(stdout: str) -> List[str]:
+    """Answer lines: split at newlines only. str.splitlines() would also split
+    at U+2028, U+0085 and others, which JSON allows raw inside strings."""
+    lines = stdout.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def _answered_ids(stdout: str) -> set:
     """Ids in whatever the subject managed to write, ignoring lines that do not parse."""
     ids = set()
-    for line in stdout.splitlines():
+    for line in _lines(stdout):
         try:
             obj = json.loads(line)
         except json.JSONDecodeError:
@@ -154,7 +166,7 @@ def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str
 
     expected = {c["id"] for c in case_list}
     answers: Dict[int, Dict[str, Any]] = {}
-    for line_no, line in enumerate(run.stdout.splitlines(), 1):
+    for line_no, line in enumerate(_lines(run.stdout), 1):
         if not line.strip():
             continue
         where = f"subject {command!r} line {line_no}"

@@ -274,7 +274,7 @@ MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
 
 The same check against Python 3.9.6's `statistics.pvariance` (`smh.stdlib.json --sample 3000 --seed 3`) finds it failing with `AssertionError: negative sum of square deviations` on subnormal inputs, shrunk to `{"xs": [5e-324, 0.0]}`.
 
-In Lean, `Smh.F64` reads and writes doubles exactly (Lean's own `ToJson Float` rounds 0.30000000000000004 to 0.3), and the variance model computes on the exact rationals the doubles stand for.
+In Lean, `Smh.F64` reads and writes doubles exactly (Lean's own `ToJson Float` rounds 0.30000000000000004 to 0.3), except the sign of zero, which Lean's JSON numbers cannot hold; and the variance model computes on the exact rationals the doubles stand for.
 
 ## Lean semantic models
 
@@ -288,7 +288,7 @@ theorem guard_blocks (i : Input) (h : true ∈ i.guards) : runs i = false := by 
 def main : IO Unit := Smh.serve semantics          -- compute mode
 ```
 
-For judge mode, write a decidable specification and serve it with `Smh.serveSpec Spec`: the judge accepts an answer exactly when `Spec input output` holds.
+For judge mode, write a decidable specification and serve it with `Smh.serveSpec Spec`: the judge accepts an answer exactly when `Spec input output` holds. When the specification says some inputs must fail, `Smh.serveJudgeExcept` gives the judge the implementation's error too.
 
 - `examples/gate/lean`: the gate as a Lean model with three proved theorems. `smh.lean.json` checks the Python, JavaScript and C implementations against it, and also checks the Python reference model against it.
 - `examples/dispatch/lean`: the dispatcher's specification as a Lean judge, with two proved theorems about it. It rejects the same 11 answers as the Python judge.
@@ -321,12 +321,13 @@ python3 -m smh mutate examples/gate/smh.json --impl c \
 ```
 
 ```
-SURVIVED  examples/gate/impl_c/gate.c:16:1  only-two-guards.diff: Only the first two guards are consulted (a hard-coded limit).
-          cases run this line (e.g. {"decision": "allow", ...}), but none shows the change: the domain may lack the input that would (other values, longer lists), ...
-  - for (size_t i = 0; i < guard_count; i++) {
-  + for (size_t i = 0; i < guard_count && i < 2; i++) {
+SURVIVED  1 reached: cases run these lines, but none shows the change: the domain may lack the input that would (other values, longer lists), ...
+  examples/gate/impl_c/gate.c:16:1  only-two-guards.diff: Only the first two guards are consulted (a hard-coded limit).
+    e.g. {"decision": "allow", "approval": null, "hasAgent": false, "guards": []}
+    - for (size_t i = 0; i < guard_count; i++) {
+    + for (size_t i = 0; i < guard_count && i < 2; i++) {
 mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
-          killed 2, crashed 0, timed out 0, survived 1 (not reached 0, reached 1); invalid 0, equivalent 0
+          killed 2, crashed 0, timed out 0, survived 1 (reached 1, not reached 0, reach unknown 0); invalid 0, equivalent 0
 ```
 
 The gate's domain has at most two guards, so a bug that ignores the third cannot show. With `"maxLen": 3` the same patch is killed.

@@ -1,5 +1,5 @@
 name = "f64echo"
-defaultTargets = ["f64-echo"]
+defaultTargets = ["f64-echo", "judge-except"]
 
 [[require]]
 name = "smh"
@@ -8,3 +8,7 @@ path = "../../lean"
 [[lean_exe]]
 name = "f64-echo"
 root = "Main"
+
+[[lean_exe]]
+name = "judge-except"
+root = "JudgeExcept"

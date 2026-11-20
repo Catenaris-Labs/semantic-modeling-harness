@@ -146,6 +146,29 @@ class StructureTest(unittest.TestCase):
         outer = {"node": {"value": 1, "left": inner, "right": "leaf"}}
         self.assertEqual(next(iter(d.shrink({"t": outer}))), {"t": inner})   # the subtree comes first
 
+    # A JSON-like value: the recursion goes through lists and maps, not record fields.
+    VALUE = {"Value": {"union": {"encoding": "external", "cases": {
+        "num": {"n": {"int": [0, 3]}},
+        "arr": {"items": {"list": {"of": {"ref": "Value"}, "maxLen": 3}}},
+        "obj": {"members": {"map": {"keys": {"enum": ["a", "b"]}, "values": {"ref": "Value"}, "maxLen": 2}}}}}}}
+
+    def test_recursion_through_lists_and_maps(self):
+        for spec in ({"ref": "Value"}, {"ref": "Value", "maxDepth": 3}):
+            d = Domain({"types": self.VALUE, "fields": {"v": spec}})
+            values = [json.dumps(c["input"]["v"]) for c in d.sample(300, seed=1)]
+            self.assertTrue(any('"items": []' in v for v in values), spec)    # empty containers too
+            self.assertTrue(any('"arr": {"items": [{"arr"' in v for v in values), spec)
+            deepest = max(values, key=len)
+            self.assertTrue(list(d.shrink({"v": json.loads(deepest)})), spec)
+        self.assertEqual(Domain({"types": self.VALUE, "fields": {"v": {"ref": "Value", "maxDepth": 1}}}).size(), 4 + 1 + 1)
+
+    def test_deep_max_depth_builds(self):
+        # Each level of a deep maxDepth nests Python calls when the type is built.
+        d = Domain({"types": self.VALUE, "fields": {"v": {"ref": "Value", "maxDepth": 200}}})
+        self.assertIsNone(d.size())        # beyond 10^100 values: sampled like an infinite domain
+        cases = [c["input"] for c in d.sample(50, seed=3)]
+        self.assertTrue(any(list(d.shrink(c)) for c in cases))
+
     def test_bad_references(self):
         for bad in ({"fields": {"t": {"ref": "Nope"}}},
                     {"types": {"X": {"ref": "Y"}}, "fields": {"a": {"bool": True}}},

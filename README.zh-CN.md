@@ -274,7 +274,7 @@ MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
 
 同样的检查用在 Python 3.9.6 的 `statistics.pvariance` 上（`smh.stdlib.json --sample 3000 --seed 3`），发现它在次正规数输入上会抛出 `AssertionError: negative sum of square deviations`，最小反例收缩为 `{"xs": [5e-324, 0.0]}`。
 
-在 Lean 里，`Smh.F64` 能精确读写双精度数（Lean 自带的 `ToJson Float` 会把 0.30000000000000004 写成 0.3），方差模型在这些双精度数所代表的精确有理数上计算。
+在 Lean 里，`Smh.F64` 能精确读写双精度数（Lean 自带的 `ToJson Float` 会把 0.30000000000000004 写成 0.3），只有零的符号除外，因为 Lean 的 JSON 数字表示不了 -0；方差模型在这些双精度数所代表的精确有理数上计算。
 
 ## Lean 语义模型
 
@@ -288,7 +288,7 @@ theorem guard_blocks (i : Input) (h : true ∈ i.guards) : runs i = false := by 
 def main : IO Unit := Smh.serve semantics          -- 计算模式
 ```
 
-判定模式下，写一个可判定的规约，用 `Smh.serveSpec Spec` 跑起来：判定器当且仅当 `Spec input output` 成立时接受。
+判定模式下，写一个可判定的规约，用 `Smh.serveSpec Spec` 跑起来：判定器当且仅当 `Spec input output` 成立时接受。如果规约要求某些输入必须报错，用 `Smh.serveJudgeExcept`，判定器也能拿到实现报的错误。
 
 - `examples/gate/lean`：关卡的 Lean 语义模型，带三个已证明的定理。`smh.lean.json` 拿它检查 Python、JavaScript、C 三个实现，也拿它检查 Python 写的参照模型。
 - `examples/dispatch/lean`：调度器的规约，作为 Lean 判定器，带两个已证明的定理。它拒绝的 11 个答案和 Python 判定器完全相同。
@@ -321,12 +321,13 @@ python3 -m smh mutate examples/gate/smh.json --impl c \
 ```
 
 ```
-SURVIVED  examples/gate/impl_c/gate.c:16:1  only-two-guards.diff: Only the first two guards are consulted (a hard-coded limit).
-          cases run this line (e.g. {"decision": "allow", ...}), but none shows the change: the domain may lack the input that would (other values, longer lists), ...
-  - for (size_t i = 0; i < guard_count; i++) {
-  + for (size_t i = 0; i < guard_count && i < 2; i++) {
+SURVIVED  1 reached: cases run these lines, but none shows the change: the domain may lack the input that would (other values, longer lists), ...
+  examples/gate/impl_c/gate.c:16:1  only-two-guards.diff: Only the first two guards are consulted (a hard-coded limit).
+    e.g. {"decision": "allow", "approval": null, "hasAgent": false, "guards": []}
+    - for (size_t i = 0; i < guard_count; i++) {
+    + for (size_t i = 0; i < guard_count && i < 2; i++) {
 mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
-          killed 2, crashed 0, timed out 0, survived 1 (not reached 0, reached 1); invalid 0, equivalent 0
+          killed 2, crashed 0, timed out 0, survived 1 (reached 1, not reached 0, reach unknown 0); invalid 0, equivalent 0
 ```
 
 关卡的输入空间最多只有两个守卫，所以“忽略第三个守卫”的 bug 不可能暴露。把 `maxLen` 改成 3，同一个 patch 就会被杀死。

@@ -2,6 +2,8 @@
 
 Run all tests with:  python3 -m unittest discover -s tests
 """
+import math
+
 from helpers import *  # noqa: F401,F403
 
 
@@ -95,6 +97,31 @@ class RobustnessTest(unittest.TestCase):
         self.assertHarnessError(self.check("hangs_on_one", config_extra={"timeout": 2}), "did not finish within 2s")
         self.assertHarnessError(self.check("hangs_on_one", config_extra={"timeout": "soon"}),
                                 '"timeout" must be a positive number')
+
+
+class UnicodeLinesTest(unittest.TestCase):
+    def test_line_separators_inside_strings(self):
+        # U+2028 and U+0085 are line breaks for str.splitlines() and readline, not for the protocol.
+        echo = ("python3 -c \"import json,sys\nfor l in sys.stdin:\n c=json.loads(l)\n"
+                " print(json.dumps({'id':c['id'],'output':c['input']}, ensure_ascii=False))\"")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+                json.dump({"fields": {"s": {"string": {"alphabet": "a\u2028\u0085\u2029\u007f", "maxLen": 2}}},
+                           "observe": ["s"]}, f)
+            impls = {"python": echo}
+            if shutil.which("node"):
+                impls["node"] = ("node -e \"require('readline').createInterface({input:process.stdin})"
+                                 ".on('line',l=>{const c=JSON.parse(l);console.log(JSON.stringify({id:c.id,output:c.input}))})\"")
+            config = write_config(tmp, {"domain": "domain.json", "semantics": echo, "implementations": impls})
+            result = smh("check", config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("on all 31 cases", result.stdout)
+
+    def test_invisible_characters_are_escaped_on_the_console(self):
+        from smh.cli import _json
+        value = {"s": "a\u007f\u200b\u2028\ufeffé😀"}
+        self.assertEqual(_json(value), '{"s": "a\\u007f\\u200b\\u2028\\ufeffé😀"}')
+        self.assertEqual(json.loads(_json(value, indent=2)), value)
 
 
 class JudgeTest(unittest.TestCase):
@@ -306,6 +333,18 @@ class FloatTest(unittest.TestCase):
             self.assertTrue(1.5 <= c["x"] <= 2.25)
         with self.assertRaises(DomainError):
             Domain({"fields": {"x": {"float": {"min": 2, "max": 1}}}})
+
+    def test_negative_zero_and_own_edges(self):
+        def zeros(spec):
+            xs = [c["input"]["x"] for c in Domain({"fields": {"x": {"float": spec}}}).sample(3000, seed=1)]
+            return {math.copysign(1, x) for x in xs if x == 0}, xs
+        self.assertEqual(zeros({})[0], {1.0, -1.0})
+        self.assertEqual(zeros({"min": 0})[0], {1.0})          # -0.0 is below 0.0
+        self.assertEqual(zeros({"max": -0.0})[0], {-1.0})
+        self.assertIn(1e21, zeros({"edges": [1e21, 1e-7]})[1])
+        for bad in ({"edges": [5], "max": 1}, {"edges": ["NaN"]}, {"edges": "1e21"}, {"edges": [True]}):
+            with self.assertRaises(DomainError):
+                Domain({"fields": {"x": {"float": bad}}})
 
     def test_tolerance(self):
         from smh.diff import diff

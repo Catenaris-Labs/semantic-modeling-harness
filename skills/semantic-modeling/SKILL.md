@@ -81,8 +81,10 @@ instead of crashing, reads to end of input and exits 0. → reference: Probe tem
 
 ### 5. Write the semantic model
 Prefer Lean: computable definitions served by the `Smh` library
-(`Smh.serve`; `Smh.serveSpec` for a decidable spec as a judge;
-`Smh.servePrecondition`). Derive JSON instances; use `Smh.F64` for doubles. The definition you prove theorems about must be the
+(`Smh.serve`; `Smh.serveSpec` for a decidable spec as a judge,
+`Smh.serveJudgeExcept` when the judge must accept specified failures;
+`Smh.servePrecondition`). Derive JSON instances; use `Smh.F64` for doubles
+(it cannot carry the sign of zero). The definition you prove theorems about must be the
 one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
 integers. List any `sorry` in the report. A short reference model in another
 language is a stepping stone, later checked against the Lean one. → G: Lean models

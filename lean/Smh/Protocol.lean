@@ -60,22 +60,38 @@ def serveExcept {α β : Type} [FromJson α] [ToJson β] (f : α → Except Stri
       | .ok out => Json.mkObj [("id", id), ("output", toJson out)]
       | .error e => Json.mkObj [("id", id), ("error", e)]
 
-/-- Judge mode. The implementation's output is decoded as `β`; an output that
-does not decode, or an implementation error, is rejected with a reason. -/
-def serveJudge {α β : Type} [FromJson α] [FromJson β] (judge : α → β → Option String) : IO Unit :=
+/-- Judge mode where the specification also says when the code must fail.
+The judge sees `.ok output`, or `.error msg` with the implementation's error
+message, and returns none to accept or a reason to reject. An output that does
+not decode as `β` is rejected with a reason before the judge is called. -/
+def serveJudgeExcept {α β : Type} [FromJson α] [FromJson β]
+    (judge : α → Except String β → Option String) : IO Unit :=
   serveLines fun msg => do
     let id ← field msg "id"
     let input ← decode α "input" (← field msg "input")
     let verdict : Option String :=
       match msg.getObjVal? "output" with
-      | .error _ => some s!"the implementation failed: {(msg.getObjValD "error").compress}"
+      | .error _ =>
+        let err := match msg.getObjValD "error" with
+          | .str s => s
+          | j => j.compress
+        judge input (.error err)
       | .ok out =>
         match (fromJson? out : Except String β) with
         | .error e => some s!"the output does not fit the specification's type: {e}"
-        | .ok o => judge input o
+        | .ok o => judge input (.ok o)
     return match verdict with
       | none => Json.mkObj [("id", id), ("verdict", "accept")]
       | some reason => Json.mkObj [("id", id), ("verdict", "reject"), ("reason", reason)]
+
+/-- Judge mode. The implementation's output is decoded as `β`; an output that
+does not decode, or an implementation error, is rejected with a reason. Use
+`serveJudgeExcept` when some inputs must make the code fail. -/
+def serveJudge {α β : Type} [FromJson α] [FromJson β] (judge : α → β → Option String) : IO Unit :=
+  serveJudgeExcept fun a r =>
+    match r with
+    | .ok b => judge a b
+    | .error e => some s!"the implementation failed: {e}"
 
 /-- Judge mode for a decidable specification. `decide` returns true exactly
 when `Spec input output` holds, so the judge needs no proof of its own. -/
@@ -147,7 +163,9 @@ def floatToJson (x : Float) : Json :=
       let k := (-e).toNat
       Json.num ⟨signed (m * 5 ^ k), k⟩
 
-/-- A double whose JSON form is exact: use it for float fields of inputs and outputs. -/
+/-- A double whose JSON form is exact: use it for float fields of inputs and outputs.
+The one exception is the sign of zero: Lean's JSON numbers have no -0, so -0.0
+is read and written as 0. -/
 structure F64 where
   val : Float
   deriving Inhabited, Repr

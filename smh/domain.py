@@ -42,6 +42,16 @@ class DomainError(ValueError):
     pass
 
 
+# Above this many values a type counts as infinite and is sampled at random:
+# nobody enumerates it, and counting deep recursive types exactly would build
+# integers with astronomically many digits.
+_HUGE = 10 ** 100
+
+
+def _cap(n: Optional[int]) -> Optional[int]:
+    return None if n is None or n > _HUGE else n
+
+
 def _key(value: Any) -> str:
     """A strict identity for JSON values (true and 1 differ)."""
     return json.dumps(value, sort_keys=True)
@@ -170,11 +180,20 @@ _FLOAT_EDGES = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 0.1, 0.2, 0.3, 1 / 3, 2 / 3, 1e
 SPECIAL_FLOATS = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
 
 
+def _float_key(v: Any) -> Any:
+    """Order doubles with -0.0 just below 0.0; special values compare by name."""
+    if isinstance(v, str):
+        return v
+    return (v, math.copysign(1.0, v))
+
+
 class Float(Type):
-    """IEEE doubles: {"float": {"min": a, "max": b, "special": false}}. Always infinite.
+    """IEEE doubles: {"float": {"min": a, "max": b, "special": false, "edges": [...]}}. Always infinite.
 
     With "special": true, NaN and the infinities are drawn too, as the strings
-    "NaN", "Infinity" and "-Infinity".
+    "NaN", "Infinity" and "-Infinity". "edges" adds values of the caller's own
+    to the boundary values (1e21 for a printer that switches notation there).
+    For the bounds, -0.0 counts as below 0.0: "min": 0 leaves -0.0 out.
     """
 
     def __init__(self, arg: Any):
@@ -187,13 +206,34 @@ class Float(Type):
         if self.lo is not None and self.hi is not None and self.lo > self.hi:
             raise DomainError(f"float range is empty: {arg!r}")
         self.special = bool(arg.get("special", False))
-        self.edges: List[Any] = [e for e in _FLOAT_EDGES + [x for x in (self.lo, self.hi) if x is not None]
-                                 if self._inside(e)]
+        extra = arg.get("edges", [])
+        if not isinstance(extra, list):
+            raise DomainError(f'float "edges" must be a list of numbers, got {extra!r}')
+        own: List[Any] = []
+        for e in extra:
+            if isinstance(e, str) and e in SPECIAL_FLOATS:
+                if not self.special:
+                    raise DomainError(f'float edge {e!r} needs "special": true')
+                own.append(e)
+            elif isinstance(e, bool) or not isinstance(e, (int, float)):
+                raise DomainError(f'float edges must be numbers or "NaN", "Infinity", "-Infinity", got {e!r}')
+            elif not self._inside(float(e)):
+                raise DomainError(f"float edge {e!r} is outside min/max")
+            else:
+                own.append(float(e))
+        bounds = [float(x) for x in (self.lo, self.hi) if x is not None]
+        self.edges: List[Any] = []
+        for e in own + _FLOAT_EDGES + bounds:
+            if (isinstance(e, str) or self._inside(e)) and all(_float_key(e) != _float_key(x) for x in self.edges):
+                self.edges.append(e)
         if self.special:
-            self.edges += list(SPECIAL_FLOATS)
+            self.edges += [x for x in SPECIAL_FLOATS if x not in self.edges]
 
     def _inside(self, v: float) -> bool:
-        return (self.lo is None or v >= self.lo) and (self.hi is None or v <= self.hi)
+        # -0.0 sorts below 0.0, so "min": 0 excludes it and "max": -0.0 excludes 0.0.
+        k = _float_key(v)
+        return ((self.lo is None or k >= _float_key(float(self.lo)))
+                and (self.hi is None or k <= _float_key(float(self.hi))))
 
     def count(self): return None
 
@@ -239,10 +279,11 @@ class Optional_(Type):
 
     def count(self):
         n = self.inner.count()
-        return None if n is None else n + 1
+        return None if n is None else _cap(n + 1)
 
     def nth(self, index): return None if index == 0 else self.inner.nth(index - 1)
-    def random(self, rng, size): return None if rng.random() < 0.15 else self.inner.random(rng, size)
+    def random(self, rng, size):
+        return None if self.inner.empty() or rng.random() < 0.15 else self.inner.random(rng, size)
     def smallest(self): return None
 
     def shrink(self, value):
@@ -285,7 +326,13 @@ class List_(Type):
         c = self.of.count()
         if c is None or self.max_len is None:
             return None
-        return sum(c ** n for n in range(self.min_len, self.max_len + 1))
+        total, power = 0, c ** self.min_len
+        for _ in range(self.min_len, self.max_len + 1):
+            total += power
+            if total > _HUGE:
+                return None
+            power *= c
+        return total
 
     def nth(self, index):
         c = self.of.count()
@@ -300,6 +347,8 @@ class List_(Type):
         return [self.of.nth(d) for d in reversed(digits)]
 
     def random(self, rng, size):
+        if self.of.empty():                 # e.g. a recursion out of depth: only the empty list
+            return []
         return [self.of.random(rng, size) for _ in range(_lengths(self.min_len, self.max_len, rng, size))]
 
     def smallest(self): return [self.of.smallest() for _ in range(self.min_len)]
@@ -365,7 +414,9 @@ class Record(Type):
                 if c is None:
                     total = None
                     break
-                total *= c
+                total = _cap(total * c)
+                if total is None:
+                    break
             self._count = total
         return self._count
 
@@ -444,7 +495,7 @@ class Union(Type):
     def count(self):
         if self._count is _UNSET:
             counts = [self.cases[i].count() for i in self.live]
-            self._count = None if None in counts else sum(counts)
+            self._count = None if None in counts else _cap(sum(counts))
         return self._count
 
     def nth(self, index):
@@ -519,7 +570,12 @@ class Map(Type):
         k, v = self.keys.count(), self.values.count()
         if k is None or v is None or self.max_len is None:
             return None
-        return sum(math.comb(k, n) * v ** n for n in range(self.min_len, self.max_len + 1))
+        total = 0
+        for n in range(self.min_len, min(self.max_len, k) + 1):
+            total += math.comb(k, n) * v ** n
+            if total > _HUGE:
+                return None
+        return total
 
     def nth(self, index):
         k, v = self.keys.count(), self.values.count()
@@ -536,6 +592,8 @@ class Map(Type):
         return {self.keys.nth(c): x for c, x in zip(chosen, reversed(vals))}
 
     def random(self, rng, size):
+        if self.values.empty():
+            return {}
         n = _lengths(self.min_len, self.max_len, rng, size)
         out: Dict[str, Any] = {}
         attempts = 0
@@ -589,10 +647,14 @@ class Empty(Type):
     def smallest(self): raise DomainError("no values (recursion out of depth)")
 
 
-# Types are deep enough for any value smh generates when shrinking an unbounded recursion.
-_UNBOUNDED_DEPTH = 64
 # The deepest random value of an unbounded recursion (it grows with the case size).
 _RANDOM_MAX_DEPTH = 8
+# The depth used to shrink values of an unbounded recursion: every generated
+# value fits, and shrinking only makes values shallower.
+_UNBOUNDED_DEPTH = _RANDOM_MAX_DEPTH
+# Building a type nests Python calls for each level of depth, so a deep
+# maxDepth needs more than Python's default recursion limit.
+_RECURSION_LIMIT = 20_000
 
 
 class _Context:
@@ -630,6 +692,8 @@ class Ref(Type):
             return _EMPTY
         key = (self.name, depth)
         if key not in self.ctx.built:
+            if sys.getrecursionlimit() < _RECURSION_LIMIT:
+                sys.setrecursionlimit(_RECURSION_LIMIT)
             global _CTX
             outer = _CTX
             saved = (self.ctx.depth, self.ctx.defining)

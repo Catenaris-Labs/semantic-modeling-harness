@@ -49,6 +49,32 @@ class LeanTest(unittest.TestCase):
             result = smh("check", config, "--sample", "3000")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_judge_with_specified_errors_and_unicode_lines(self):
+        # Negative x must fail. Strings carry U+2028 and a non-BMP character:
+        # implementations write them raw, and Node reads input with readline.
+        judge = os.path.join(ROOT, "tests", "lean_f64", ".lake", "build", "bin", "judge-except")
+        py = ("python3 -c \"import json,sys\nfor l in sys.stdin:\n c=json.loads(l); i=c['input']\n"
+              " a={'id':c['id'],'error':'ValueError'} if i['x']<0 and {fail} else {'id':c['id'],'output':{'y':2*i['x'],'s':i['s']}}\n"
+              " print(json.dumps(a, ensure_ascii=False))\"")
+        node = ("node -e \"const rl=require('readline').createInterface({input:process.stdin});"
+                "rl.on('line',l=>{const c=JSON.parse(l),i=c.input;console.log(JSON.stringify(i.x<0?"
+                "{id:c.id,error:'RangeError'}:{id:c.id,output:{y:2*i.x,s:i.s}}))})\"")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "domain.json"), "w", encoding="utf-8") as f:
+                json.dump({"fields": {"x": {"int": [-2, 2]},
+                                      "s": {"string": {"alphabet": "a\u2028\U0001F600", "maxLen": 2}}}}, f)
+            impls = {"fails": py.replace("{fail}", "True"), "answers": py.replace("{fail}", "False")}
+            if shutil.which("node"):
+                impls["node"] = node
+            config = write_config(tmp, {"domain": "domain.json", "judge": judge, "implementations": impls})
+            result = smh("check", config)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, out)
+        self.assertIn("ok        fails", out)
+        self.assertIn("the judge rejects 26 of 65 answers", out)
+        if shutil.which("node"):
+            self.assertIn("ok        node", out)
+
     def test_lean_recursive_tree(self):
         result = smh("check", "examples/tree/smh.lean.json", "--only", "python-reference-model", "javascript")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

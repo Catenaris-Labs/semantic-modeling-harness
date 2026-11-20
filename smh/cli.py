@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
+import unicodedata
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import __version__, baseline as baseline_mod, mutate as mutate_mod, trace as trace_mod
@@ -51,20 +52,28 @@ def cmd_enumerate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _visible(text: str) -> str:
+    """Escape characters that print as nothing or move the cursor (DEL, C1
+    controls, U+2028, zero-width and other format characters), so that two
+    different strings never look the same on the console."""
+    return "".join(f"\\u{ord(ch):04x}" if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")
+                   and ch not in "\n\t" else ch for ch in text)
+
+
 def _json(value: Any, **kw: Any) -> str:
     """JSON that keeps non-ASCII text readable, but escapes what UTF-8 cannot
     hold (a lone UTF-16 surrogate, as JavaScript produces when it cuts an
-    emoji in half)."""
+    emoji in half) and invisible characters. Escaping leaves the value the same."""
     text = json.dumps(value, ensure_ascii=False, **kw)
     try:
         text.encode("utf-8")
-        return text
     except UnicodeEncodeError:
         return json.dumps(value, ensure_ascii=True, **kw)
+    return _visible(text)
 
 
 def _show(label: str, value: Any) -> None:
-    text = value if isinstance(value, str) and label in ("", "reason", "differs at") else _json(value)
+    text = _visible(value) if isinstance(value, str) and label in ("", "reason", "differs at") else _json(value)
     print(f"  {label:<15}{text}")
 
 
@@ -428,28 +437,41 @@ def cmd_mutate(args: argparse.Namespace) -> int:
                 print(f'          e.g. {_json(r["example"])}{note}')
             elif r["status"] in ("invalid", "equivalent"):
                 print(f'          {r["detail"]}')
-    for r in survivors:
-        reach = r["reach"]
-        if reach["reached"] is False:
-            why = ("no case runs this line: widen the domain, unless it cannot be reached through the "
-                   "interface being checked (then it is equivalent)")
-        elif reach["reached"]:
-            eg = f' (e.g. {_json(reach["example"])})' if "example" in reach else ""
-            why = (f"cases run this line{eg}, but none shows the change: the domain may lack the input that "
-                   "would (other values, longer lists), observe may miss the field, the judge may be too "
-                   "lenient, or it is equivalent")
-        else:
-            why = f'reach {reach["detail"]}'
-        print(f'SURVIVED  {r["path"]}:{r["line"]}:{r["column"]}  {r["label"]}')
-        print(f"          {why}")
-        before, after = str(r["before"]).strip(), str(r["after"]).strip()
-        print(f"  - {before}" if before else "  (lines inserted here)")
-        print(f"  + {after}" if after else "  (lines deleted)")
+    # Survivors grouped by what to do about them: reached ones first, as they
+    # point at a missing input, field or judge rule.
+    groups = [
+        ("reached", lambda r: r["reach"]["reached"] is True,
+         "cases run these lines, but none shows the change: the domain may lack the input that would "
+         "(other values, longer lists), observe may miss the field, the judge may be too lenient, or they "
+         "are equivalent"),
+        ("not reached", lambda r: r["reach"]["reached"] is False,
+         "no case runs these lines: widen the domain, unless they cannot be reached through the interface "
+         "being checked (then they are equivalent)"),
+        ("reach unknown", lambda r: r["reach"]["reached"] is None,
+         "lines run when the code loads (definitions, class attributes, module constants), or the probe "
+         "could not be inserted: decide by reading them"),
+    ]
+    for name, member, why in groups:
+        group = [r for r in survivors if member(r)]
+        if not group:
+            continue
+        print(f"SURVIVED  {len(group)} {name}: {why}")
+        for r in group:
+            print(f'  {r["path"]}:{r["line"]}:{r["column"]}  {r["label"]}')
+            reach = r["reach"]
+            if reach["reached"] is None and reach.get("detail"):
+                print(f'    reach {reach["detail"]}')
+            if "example" in reach:
+                print(f'    e.g. {_json(reach["example"])}')
+            before, after = str(r["before"]).strip(), str(r["after"]).strip()
+            print(f"    - {before}" if before else "    (lines inserted here)")
+            print(f"    + {after}" if after else "    (lines deleted)")
     if not results:
         print("no mutants: nothing in the given source lines matches a mutation operator")
     print(f"mutants   {args.impl}: the check kills {detected} of {valid} valid mutants ({score:.0f}%) on {scope}")
     print(f'          killed {counts["killed"]}, crashed {counts["crashed"]}, timed out {counts["timeout"]}, '
-          f'survived {counts["survived"]} (not reached {unreached}, reached {reached}); '
+          f'survived {counts["survived"]} (reached {reached}, not reached {unreached}, '
+          f'reach unknown {counts["survived"] - reached - unreached}); '
           f'invalid {counts["invalid"]}, equivalent {counts["equivalent"]}')
 
     if args.report:

@@ -74,10 +74,10 @@ zero-width space, `中`, `😀`). They never contain separators such as `/` or
 `.`. With an `alphabet`, characters come only from it (no built-in boundary
 characters), and a character repeated in the alphabet is drawn more often in
 random cases; enumeration lists each string once.
-| `{"float": {"min": a, "max": b, "special": false}}` | doubles, random only; boundary values mixed in (±0, subnormals, the largest double, 2^53, 0.1, ...); with `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (read them with `float()` / `Number()`) |
+| `{"float": {"min": a, "max": b, "special": false, "edges": [1e21]}}` | doubles, random only; boundary values mixed in (±0, subnormals, the largest double, 2^53, 0.1, ...) plus your own `edges`; with `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (read them with `float()` / `Number()`). -0.0 counts as below 0.0: `"min": 0` leaves it out |
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
 | `{"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}` | objects with distinct keys (K: a `string` type or an `enum` of strings) |
-| `{"ref": "Tree", "maxDepth": 3}` | a value of a named type from the domain's `"types"`; recursive definitions give trees. `maxDepth` bounds the recursion (finite, enumerable); without it, random and growing with the case size |
+| `{"ref": "Tree", "maxDepth": 3}` | a value of a named type from the domain's `"types"`; recursive definitions give trees. `maxDepth` bounds the recursion (finite, enumerable); without it, random and growing with the case size. Out of depth, a union case needing the type is left out and a list or map of it is empty |
 | `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; with `"encoding": "external"`, `{"push": {"x": ...}}` or `"pop"` (Lean's derived format); `weights` (optional, default 1 each) only changes how often a case is drawn in random cases |
 
 The domain file: `{"types": {name: type, ...}, "fields": {name: type, ...}, "observe": [output field, ...], "steps": name, "tolerance": {field: tol}}`.
@@ -99,8 +99,10 @@ repair.
 
 ## Protocol
 
-One JSON object per line, UTF-8, both ways. All input is written at once and
-then stdin is closed. The subject must answer every id exactly once (any
+One JSON object per line, UTF-8, both ways. smh writes input with every
+non-ASCII character escaped (`"\u00e9"`), so line readers that also end lines
+at U+2028 (Node's `readline`) are safe; answers may contain raw UTF-8, and
+only `\n` ends a line. All input is written at once and then stdin is closed. The subject must answer every id exactly once (any
 order), with the integer id it was sent, and exit 0. `output` must be an
 object. Stderr is ignored, except that its last lines are shown on a crash.
 
@@ -308,12 +310,26 @@ JSON for Lean types:
 - Unions: give the domain's union `"encoding": "external"`; then
   `deriving FromJson` on `inductive Op | push (x : Nat) | pop` reads
   `{"push": {"x": 3}}` and `"pop"` directly.
+- Records inside an inductive: a constructor with fields is read in the
+  external form `{"ctor": {"field": ...}}`, never as a plain record; make the
+  domain an external `union` with that one case, or use a `structure`.
+- Objects: Lean's `Json.obj` keeps keys sorted, so a `map` decoded in Lean
+  loses member order. When order matters (serializers, ordered dicts), send a
+  list of `{"k": ..., "v": ...}` members and reject duplicate keys in a
+  precondition.
 - Doubles: use `Smh.F64` (`structure Output where v : Smh.F64 deriving ToJson`),
   not `Float`: Lean's own `ToJson Float` rounds (0.30000000000000004 → 0.3,
-  5e-324 → 0). `Smh.F64` is exact both ways; NaN and ±∞ are the strings above;
-  `-0.0` is written as 0.
+  5e-324 → 0). `Smh.F64` is exact for every double except the sign of zero:
+  Lean's JSON numbers have no -0, so an input -0.0 reads as 0.0 and an output
+  -0.0 is written as 0. When the sign of zero matters, send a double as
+  `{"neg": {"bool": true}, "mag": {"float": {"min": 0}}}` and rebuild it with
+  `copysign` in the probes. NaN and ±∞ are the strings above.
 - A model whose specified answer is a failure: `Smh.serveExcept f` with
-  `f : Input → Except String Output`.
+  `f : Input → Except String Output`. A judge whose specification says some
+  inputs must fail: `Smh.serveJudgeExcept j` with
+  `j : Input → Except String Output → Option String`; `.error msg` carries the
+  implementation's error (have probes report the exception class, and check
+  it: accepting any error lets mutants that crash survive).
 
 Precondition, for a state machine (`size` is the state):
 
@@ -343,8 +359,7 @@ def main (args : List String) : IO Unit :=
 ```
 
 `Smh.serveJudge (fun i o => if ... then none else some "reason")` gives
-reasons. Enumerations need hand-written `FromJson` instances that read the
-JSON strings (see `examples/gate/lean/Gate.lean`).
+reasons; it rejects every implementation error.
 
 `lakefile.toml`:
 
@@ -400,7 +415,9 @@ The workflow in `SKILL.md` points here as "→ G: section".
 - Most bugs show up on small inputs: start with short lists, few enum values
   and small int ranges, so `smh check` is exhaustive. `smh count` gives the
   size; keep exhaustive runs under roughly 100k cases as `smh count` counts
-  them (before any precondition), or use `--sample N`.
+  them (before any precondition), or use `--sample N`. A precondition can
+  drop a large share (duplicate keys in small key alphabets); its statistics
+  line gives the cases actually checked.
 - Then widen (drop `maxLen`, `{"int": [0, null]}`, strings without `maxLen`):
   `check` generates distinct random cases from a seed and shrinks
   counterexamples.
@@ -414,8 +431,11 @@ The workflow in `SKILL.md` points here as "→ G: section".
   when the code should handle NaN and infinities. Give float outputs a
   `tolerance` unless the specification fixes every bit. Uniform random
   doubles rarely trigger cancellation or overflow; for those, add a domain of
-  clustered values (an `enum` of nearby large numbers) or of extremes.
-- **Structured inputs.** Objects with variable keys are `map`s. Trees, nested
+  clustered values (an `enum` of nearby large numbers) or of extremes. Values
+  where the code switches behavior (1e21 and 1e-7 for number printing) go in
+  the float's `"edges"`.
+- **Structured inputs.** Objects with variable keys are `map`s (unordered in a
+  Lean model: see Lean templates when member order matters). Trees, nested
   expressions and other recursive data are named types under `"types"` used
   with `{"ref": ..., "maxDepth": n}`: exhaustive to that depth, and without
   `maxDepth` random and deeper as cases grow. Integers sent to JavaScript lose
@@ -485,13 +505,21 @@ The workflow in `SKILL.md` points here as "→ G: section".
 - Floating point: specify the exact result (convert doubles to `Rat`, compute,
   round once at the end, as in `examples/variance/lean`) rather than another
   floating-point algorithm, and compare with a `tolerance`; read and write
-  doubles as `Smh.F64`.
+  doubles as `Smh.F64`. `Rat` is in Lean core (with `Rat.floor`, `Rat.ceil`).
+  Concrete examples about doubles or rationals in theorems need
+  `decide +kernel`; `rfl` and plain `decide` get stuck.
 - Several correct answers, or a spec saying what an answer must satisfy: write
   a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
   `Smh.serveJudge` for reasons. Unique answers go in `observe` against
   `semantics`, the rest to the judge; a config needs at least one. The judge
   receives the implementation's whole output, including fields not in
   `observe`; the semantic model only has to output the observed fields.
+- A layout the governing standard leaves open (`1.0` vs `1` vs `1e0`, the
+  order of a set): the judge accepts exactly the forms the standard allows,
+  which is the strict reading of ground rule 6; then count how the
+  implementations differ in layout (G: Several implementations). Fixing one
+  implementation's layout in the model is a variant, not the main check.
+- Specified failures in judge mode: `Smh.serveJudgeExcept` (Lean templates).
 - Preconditions: `Smh.servePrecondition`, with `Smh.firstForbidden init
   allowed next steps` for a state machine (`examples/ringbuffer/lean`).
 - `Smh` uses Lean core only: no Mathlib (no `tauto`, `aesop`); `simp`,
@@ -569,7 +597,13 @@ The workflow in `SKILL.md` points here as "→ G: section".
      docs leave open), a mutant can still differ from the other
      implementations: rerun it with one of them as `--semantics` and
      `--observe` widened, and say which oracle killed it;
+   - reach unknown: the line runs when the code loads (a definition, a class
+     attribute, a module constant), or no probe could be inserted; read it
+     and decide;
    - equivalent: say why, or name what the harness cannot observe (a memory
      error in C: a limit of the check, not a pass).
+   `smh mutate` prints survivors grouped by these diagnoses. A model that
+   accepts any error where the code must fail lets mutants that crash
+   (deleted assignments raising `NameError`) survive: compare the error class.
    Report both scores and every survivor; a surviving realistic bug matters
    more than a generated one.

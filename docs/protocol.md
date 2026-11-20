@@ -8,6 +8,8 @@ smh treats the semantic model, the judge, the precondition and every implementat
 
 One JSON object per line, UTF-8, in both directions.
 
+smh writes its lines with every non-ASCII character escaped (`"\u00e9"`, `"\u2028"`), so readers that also end lines at U+2028 or U+2029, such as Node's `readline`, see one object per line. Subjects may answer with raw UTF-8; only `\n` (or `\r\n`) ends an answer line.
+
 **smh writes to the subject's standard input:**
 
 ```json
@@ -137,15 +139,15 @@ Each field of `domain.json` is an object with one key:
 | `{"optional": T}` | `null`, or any value of T |
 | `{"list": {"of": T, "maxLen": 2}}` | lists of values of T; `minLen` optional; no `maxLen` means unbounded length |
 | `{"string": {"alphabet": "ab", "maxLen": 3}}` | strings; `minLen` optional. Without `alphabet`, common characters plus boundary characters; without `maxLen`, unbounded length |
-| `{"float": {"min": a, "max": b, "special": false}}` | doubles, random only (infinite), mixed with boundary values: ±0, subnormals, the largest double, 2^53, 0.1, ... With `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (JSON has no such values; Python's `float()`, JavaScript's `Number()` and Lean read them) |
+| `{"float": {"min": a, "max": b, "special": false, "edges": [1e21]}}` | doubles, random only (infinite), mixed with boundary values: ±0, subnormals, the largest double, 2^53, 0.1, ..., and the values listed in `edges`. For `min` and `max`, -0.0 counts as below 0.0, so `"min": 0` leaves it out. With `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (JSON has no such values; Python's `float()`, JavaScript's `Number()` and Lean read them) |
 | `{"record": {"x": T1, "y": T2}}` | every combination of the fields' values |
 | `{"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}` | JSON objects with distinct keys; K must be a `string` type or an `enum` of strings. Finite when K, V and `maxLen` are; shrinks by dropping entries and shrinking values |
-| `{"ref": "Tree", "maxDepth": 3}` | a value of the named type `Tree`, defined under `"types"` at the top of the domain file; definitions may refer to themselves (`{"ref": "Tree"}` inside), for trees and other recursive data. Each reference crossed uses one level of `maxDepth`; out of depth, a union case needing it is left out (a tree becomes a leaf). With `maxDepth` it is finite when its leaves are; without, values are random and grow deeper with the case size. Shrinking also tries replacing a node by one of its subtrees |
+| `{"ref": "Tree", "maxDepth": 3}` | a value of the named type `Tree`, defined under `"types"` at the top of the domain file; definitions may refer to themselves (`{"ref": "Tree"}` inside), for trees and other recursive data. Each reference crossed uses one level of `maxDepth`; out of depth, a union case needing it is left out (a tree becomes a leaf) and a list or map of it is empty. With `maxDepth` it is finite when its leaves are; without, values are random and grow deeper with the case size. Shrinking also tries replacing a node by one of its subtrees |
 | `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; `tag` defaults to `"tag"`. With `"encoding": "external"`, `{"push": {"x": ...}}` and `"pop"`, the format of Lean's `deriving FromJson`. `"weights": {"pop": 0.2}` only changes how often each case is drawn in random cases |
 
 **Finite domains**: every field has finitely many values (a `string` needs both `alphabet` and `maxLen`). They can be enumerated in full, and case n is always the same input. `smh count` gives the number.
 
-**Infinite domains**: one unbounded field makes the whole domain infinite. `smh count` prints `infinite`, and `check` generates random cases from a seed (1000 by default), numbered 0 to N-1 and all distinct (a repeat is drawn again). Strings and lists grow from short to long, up to about 30. Random values are mixed with boundary values:
+**Infinite domains**: one unbounded field makes the whole domain infinite. So does a size beyond 10^100, as deep recursive types reach. `smh count` prints `infinite`, and `check` generates random cases from a seed (1000 by default), numbered 0 to N-1 and all distinct (a repeat is drawn again). Strings and lists grow from short to long, up to about 30. Random values are mixed with boundary values:
 
 - integers: 0, ±1, ±2, and 2^7, 2^8, 2^15, 2^16, 2^31, 2^32, 2^53, 2^63, 2^64 and their neighbors, where in range;
 - characters: space, newline, tab, NUL, double quote, backslash, `é`, `e` with a combining accent, a zero-width space, `中`, `😀`.

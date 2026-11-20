@@ -93,7 +93,7 @@ class MutateTest(unittest.TestCase):
         self.assertIn("SURVIVED", result.stdout)
         self.assertIn("+ if approval is None and not has_agent:", result.stdout)
         # The line runs (hasAgent is read), but no case shows the change.
-        self.assertIn("cases run this line", result.stdout)
+        self.assertIn("cases run these lines", result.stdout)
         self.assertRestored()
 
     def test_unreached_lines_are_diagnosed(self):
@@ -107,7 +107,7 @@ class MutateTest(unittest.TestCase):
         report = os.path.join(self.tmp, "mutants.json")
         result = self.mutate("--domain", blind, "--report", report)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no case runs this line: widen the domain", result.stdout)
+        self.assertIn("no case runs these lines: widen the domain", result.stdout)
         with open(report, encoding="utf-8") as f:
             survivors = [m for m in json.load(f)["mutants"] if m["status"] == "survived"]
         self.assertTrue(survivors)
@@ -137,7 +137,8 @@ class MutateTest(unittest.TestCase):
         report = os.path.join(self.tmp, "bugs.json")
         result = self.mutate_patches("--patch", caught, "--patch", missed, "--report", report)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("SURVIVED  gate/impl_python.py:20:1  two-guards.diff: Only the first two guards are consulted.",
+        self.assertIn("SURVIVED  1 reached: cases run these lines", result.stdout)
+        self.assertIn("  gate/impl_python.py:20:1  two-guards.diff: Only the first two guards are consulted.",
                       result.stdout)
         self.assertIn("the check kills 1 of 2 valid mutants", result.stdout)
         with open(report, encoding="utf-8") as f:
@@ -206,8 +207,8 @@ class MutateTest(unittest.TestCase):
         result = smh("mutate", os.path.join(self.gate, "smh.json"), "--impl", "python",
                      "--source", os.path.join(self.gate, "semantics.py"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("no case runs this line", result.stdout)
-        self.assertNotIn("cases run this line", result.stdout)
+        self.assertIn("no case runs these lines", result.stdout)
+        self.assertNotIn("cases run these lines", result.stdout)
 
 
 # An item lookup: index must be inside the list.
