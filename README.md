@@ -80,6 +80,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 | `smh check <config>` | Check each implementation against the semantic model and/or the judge, and report disagreements. |
 | `smh mutate <config> --source <file>[:lines]` | Measure how strong a check is: how many small changes to the code it catches. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
+| `smh trace view <file> --root <dir>` | Write an HTML page showing each traced source span next to the Lean definitions written from it. |
 
 Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays small however large the domain is: a 2-million-case check peaks at about 150 MB. Each batch starts each subject again, so a subject with a slow start (one that compiles code, say) benefits from larger batches. An exhaustive run over more than a million cases prints a note suggesting `--sample`. Runs of 500 cases or more are split among several copies of each subject running at once (`--jobs N`, by default the number of CPUs up to 8), so subjects must not share files or other state between runs.
 
@@ -365,6 +366,14 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # lat
 ```
 
 Only file paths, line numbers and text hashes are used, so this works for any language. When lines are inserted above a span, `check` reports it as moved, not changed, and `pin` records the new lines. A span whose text changed is not re-pinned unless `--force` is given, so pinning never silently claims the model was re-read.
+
+To read the model against the code, `trace view` writes a single HTML page (no server, nothing fetched): each entry's source span on the left, with a few lines around it and whether it still matches its pin, and on the right the Lean definitions written from it, with the theorems that mention them.
+
+```bash
+python3 -m smh trace view examples/gate/trace.json --root examples/gate   # writes examples/gate/trace.html
+```
+
+An entry finds its definitions by name: those listed in `"model": ["runs"]`, or else the names in its `semantics` text that the model declares. Failing that, rule identifiers in the text (`R4`, `R1-R3`) select the definitions that mention them, and those lines are marked. The Lean files are `lean/` next to the trace file, or `--model PATH`.
 
 ## Writing semantic models with an agent
 

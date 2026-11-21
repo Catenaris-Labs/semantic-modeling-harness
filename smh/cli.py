@@ -11,7 +11,7 @@ import time
 import unicodedata
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from . import __version__, baseline as baseline_mod, mutate as mutate_mod, runner, trace as trace_mod
+from . import __version__, baseline as baseline_mod, mutate as mutate_mod, runner, trace as trace_mod, view as view_mod
 from . import workspace as workspace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
@@ -624,6 +624,23 @@ def cmd_mutate(args: argparse.Namespace) -> int:
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
+    if args.action == "view":
+        model = args.model
+        if not model:
+            beside = os.path.join(os.path.dirname(os.path.abspath(args.file)), "lean")
+            model = [beside] if os.path.isdir(beside) else []
+        data = view_mod.build(args.file, args.root, model)
+        out = args.out or os.path.splitext(args.file)[0] + ".html"
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(view_mod.render(data))
+        entries = data["entries"]
+        unmatched = [e["semantics"] for e in entries if not e["decls"]]
+        print(f"wrote {out}: {len(entries)} entries, {len(data['decls'])} Lean declarations "
+              f"from {', '.join(model) or 'no model files (give --model)'}")
+        if unmatched:
+            print(f"note: {len(unmatched)} entries have no Lean declaration (name them with \"model\": [...]): "
+                  + "; ".join(unmatched[:5]) + (" ..." if len(unmatched) > 5 else ""))
+        return 0
     if args.action == "pin":
         entries = trace_mod.pin(args.file, args.root, force=args.force)
         changed = [e for e in entries if e["status"] == "changed"]
@@ -748,12 +765,15 @@ def main(argv: List[str] = None) -> int:
     add_sampling(p)
     p.set_defaults(func=cmd_mutate)
 
-    p = sub.add_parser("trace", help="pin or check the source spans a semantic model was written from")
-    p.add_argument("action", choices=["pin", "check"])
+    p = sub.add_parser("trace", help="pin, check or view the source spans a semantic model was written from")
+    p.add_argument("action", choices=["pin", "check", "view"])
     p.add_argument("file")
     p.add_argument("--root", default=".", help="checkout of the code under test (default: current directory)")
     p.add_argument("--force", action="store_true",
                    help="pin: also re-pin spans whose text changed (after re-reading the model against them)")
+    p.add_argument("--model", action="append", metavar="PATH",
+                   help="view: Lean files or directories of the model (default: lean/ next to the trace file)")
+    p.add_argument("--out", metavar="FILE", help="view: the HTML file to write (default: the trace file with .html)")
     p.set_defaults(func=cmd_trace)
 
     args = parser.parse_args(argv)

@@ -85,3 +85,78 @@ class TraceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TraceViewTest(unittest.TestCase):
+    LEAN = """namespace M
+
+/-- Index of the first denying guard (R5a). -/
+def firstDeny : List Bool → Option Nat
+  | [] => none
+  | true :: _ => some 0
+  | false :: t => (firstDeny t).map (· + 1)
+
+def decision (n : Nat) : Bool :=
+  if n = 0 then true   -- R1
+  else false           -- R4b
+
+theorem firstDeny_none (gs : List Bool) : firstDeny gs = none ↔ gs.any id = false := by
+  induction gs <;> simp [firstDeny, *]
+
+end M
+"""
+
+    def test_declarations_and_rules(self):
+        from smh import view
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "M.lean")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.LEAN)
+            decls = {d["name"]: d for d in view.declarations(path)}
+        self.assertEqual(set(decls), {"firstDeny", "decision", "firstDeny_none"})
+        self.assertEqual((decls["firstDeny"]["first"], decls["firstDeny"]["last"]), (3, 7))   # with its doc comment
+        self.assertEqual((decls["decision"]["first"], decls["decision"]["last"]), (9, 11))
+        self.assertEqual(decls["firstDeny_none"]["last"], 14)                                  # not `end M`
+        self.assertEqual(view.rules("decision (rules R1-R3, V9b) and Q4"), ["R1", "R2", "R3", "V9b", "Q4"])
+
+    def test_view_links_entries_to_declarations_and_theorems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "code"))
+            os.makedirs(os.path.join(tmp, "unit", "lean"))
+            with open(os.path.join(tmp, "unit", "lean", "M.lean"), "w", encoding="utf-8") as f:
+                f.write(self.LEAN)
+            with open(os.path.join(tmp, "code", "gate.ts"), "w", encoding="utf-8") as f:
+                f.write("".join(f"const x{i} = {i}\n" for i in range(40)))
+            trace = os.path.join(tmp, "unit", "trace.json")
+            entries = [
+                {"semantics": "firstDeny", "source": {"path": "gate.ts", "lines": [10, 12]}},
+                {"semantics": "R4 rules", "source": {"path": "gate.ts", "lines": [20, 21]}},
+                {"semantics": "the guard loop", "model": ["decision"], "source": {"path": "gate.ts", "lines": [1, 2]}},
+            ]
+            with open(trace, "w", encoding="utf-8") as f:
+                json.dump(entries, f)
+            self.assertEqual(smh("trace", "pin", trace, "--root", os.path.join(tmp, "code")).returncode, 0)
+            with open(trace, encoding="utf-8") as f:
+                entries = json.load(f)
+            entries.append({"semantics": "nothing", "source": {"path": "gone.ts", "lines": [1, 2]}})
+            with open(trace, "w", encoding="utf-8") as f:
+                json.dump(entries, f)
+            with open(os.path.join(tmp, "code", "gate.ts"), "w", encoding="utf-8") as f:
+                f.write("// moved\n" + "".join(f"const x{i} = {i}\n" for i in range(40)))
+            out = os.path.join(tmp, "view.html")
+            result = smh("trace", "view", trace, "--root", os.path.join(tmp, "code"), "--out", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("1 entries have no Lean declaration", result.stdout)
+            with open(out, encoding="utf-8") as f:
+                page = f.read()
+            raw = page.split('<script id="data" type="application/json">')[1].split("</script>")[0]
+            data = json.loads(raw.replace("<\\/", "</"))
+        names = lambda e: [data["decls"][k]["name"] for k in e["decls"]]
+        first, rules_only, named, missing = data["entries"]
+        self.assertEqual(names(first), ["firstDeny"])
+        self.assertEqual([data["decls"][k]["name"] for k in first["theorems"]], ["firstDeny_none"])
+        self.assertEqual((first["source"]["status"], first["source"]["span"]), ("moved", [11, 13]))
+        self.assertEqual((names(rules_only), rules_only["how"]), (["decision"], "rules"))
+        self.assertEqual(names(named), ["decision"])
+        self.assertEqual(missing["source"]["status"], "missing")
+        self.assertEqual(missing["decls"], [])

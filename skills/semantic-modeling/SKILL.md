@@ -113,7 +113,9 @@ version), run `smh trace pin`, and check the first and last lines it prints.
 When the code changes, `smh trace check` names the spans to re-read; re-pin a
 changed span (`--force`) only after the model matches it again (the check
 passes with a baseline of classified differences). For code without source on
-disk, pin a snapshot or version and say what will not be detected.
+disk, pin a snapshot or version and say what will not be detected. Name the
+Lean declarations in each entry (`"model": [...]`) so `smh trace view` can
+show code and model side by side for a reviewer.
 → G: Tracing
 
 ### 7. Check

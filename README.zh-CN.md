@@ -80,6 +80,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 | `smh check <config>` | 用语义模型和/或判定器检查各个实现，报告不一致的地方。 |
 | `smh mutate <config> --source <file>[:lines]` | 衡量检查有多强：代码上的小改动能被抓住多少。 |
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
+| `smh trace view <file> --root <dir>` | 生成一个 HTML 页面，把每段被追踪的源码和照着它写的 Lean 定义左右对照显示。 |
 
 用例按每批 50,000 个交给被测对象（`--batch N` 可以修改），所以不管输入空间多大，内存都很小：200 万个用例的检查，内存峰值大约 150 MB。每一批都会重新启动一次被测对象，所以启动慢的被测对象（比如每次启动都要编译代码）适合用更大的批次。穷举超过一百万个用例时，工具会提示可以改用 `--sample`。一次运行达到 500 个用例时，会拆给同时运行的多个被测对象副本（`--jobs N`，默认是 CPU 数，最多 8 个），所以被测对象在不同运行之间不能共用文件或其他状态。
 
@@ -365,6 +366,14 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 ```
 
 只用到文件路径、行号和文本指纹，所以对任何语言都适用。如果只是在片段上方插入了几行，`check` 会报"移动"而不是"改动"，`pin` 会记下新的行号。文本有改动的片段，不加 `--force` 就不会重新记录，所以重新 pin 不会悄悄宣称语义模型已经重读过。
+
+要对照着读模型和代码，可以用 `trace view` 生成一个 HTML 页面（不用启动服务，也不联网）：左边是每个条目对应的源码片段，带上下几行，并标出它是否还和记录的指纹一致；右边是照着它写的 Lean 定义，以及提到这些定义的定理。
+
+```bash
+python3 -m smh trace view examples/gate/trace.json --root examples/gate   # 生成 examples/gate/trace.html
+```
+
+条目按名字找对应的定义：先看 `"model": ["runs"]` 里列出的名字，没有的话，就用 `semantics` 文字里出现、模型里又确实声明了的名字。都找不到时，用文字里的规则编号（`R4`、`R1-R3`）找提到这些编号的定义，并标出提到它们的那几行。Lean 文件默认取 trace 文件旁边的 `lean/` 目录，也可以用 `--model PATH` 指定。
 
 ## 让 agent 写语义模型
 

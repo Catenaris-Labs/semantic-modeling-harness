@@ -5,3 +5,6 @@ __pycache__/
 report.json
 .lake/
 target/
+
+# smh trace view output
+trace.html

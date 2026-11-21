@@ -43,6 +43,7 @@ Use the Lean version in `lean/lean-toolchain`.
 | `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--baseline REPORT] [--no-shrink] [--fail-fast] [--batch N] [--jobs N] [--timeout SECONDS] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE] [--observe FIELDS]` | Check implementations. The overrides replace the config's entries (an empty one, `--precondition ""`, removes it); commands still run in the config's directory, `--domain` is relative to where you run smh. |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --source @LIST \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]`, plus the sampling, `--batch`, `--jobs`, `--timeout` and override options of `check` | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes; see G: Tracing. |
+| `smh trace view <trace.json> --root <dir> [--model PATH] [--out FILE]` | HTML page: each source span next to its Lean definitions; see G: Tracing. |
 
 - Cases go to subjects in batches of 50,000 (`--batch N`); each batch starts
   each subject again, so memory stays bounded however large the domain.
@@ -771,6 +772,13 @@ The workflow in `SKILL.md` points here as "→ G: section".
   or a version string, and say that changes elsewhere will not be detected.
 - A model written from a document: name the document and its version. To pin
   it, save the parts you used as a text file (a snapshot) and trace its lines.
+- `smh trace view` writes `trace.html` (or `--out FILE`): each span next to the
+  Lean declarations written from it and the theorems that mention them. An
+  entry finds them by `"model": ["name", ...]`, else by names in `semantics`
+  that the model declares, else by rule identifiers there (`R4`, `R1-R3`) in
+  the declarations' text. Give `"model"` when the `semantics` text names no
+  declaration; `view` lists the entries with none. Lean files: `lean/` next
+  to the trace file, or `--model PATH` (repeatable).
 
 ## G: Triage
 
