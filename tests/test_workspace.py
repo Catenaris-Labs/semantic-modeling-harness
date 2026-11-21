@@ -35,10 +35,37 @@ class WorkspaceTest(unittest.TestCase):
             with open(os.path.join(root, "src/mod.py"), encoding="utf-8") as f:
                 self.assertEqual(f.read(), "src/mod.py")                                 # originals untouched
 
-    def test_absolute_paths_are_noticed(self):
-        self.assertTrue(workspace.mentions("python3 /p/proj/impl.py", "/p/proj"))
-        self.assertFalse(workspace.mentions("python3 impl.py", "/p/proj"))
-        self.assertFalse(workspace.mentions(None, "/p/proj"))
+    def test_paths_a_copy_would_not_redirect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            root = os.path.join(tmp, "proj")
+            base = os.path.join(root, "configs")
+            os.makedirs(base)
+            for rel in ("proj/impl.py", "proj/configs/probe.py", "shared.py"):
+                open(os.path.join(tmp, rel), "w").close()
+            self.assertEqual(workspace.bypasses(f"python3 {root}/impl.py", base, root), f"{root}/impl.py")
+            self.assertEqual(workspace.bypasses("python3 ../../shared.py", base, root), "../../shared.py")
+            self.assertEqual(workspace.bypasses("tool --file=../../shared.py", base, root), "../../shared.py")
+            self.assertIsNone(workspace.bypasses("python3 ../impl.py", base, root))
+            self.assertIsNone(workspace.bypasses("python3 probe.py --jobs 2", base, root))
+            self.assertIsNone(workspace.bypasses("python3 /usr/bin/env", base, root))
+            self.assertIsNone(workspace.bypasses(None, base, root))
+
+    def test_links_out_of_the_copy_keep_their_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            root = os.path.join(tmp, "proj")
+            os.makedirs(root)
+            with open(os.path.join(tmp, "data.txt"), "w") as f:
+                f.write("outside")
+            with open(os.path.join(root, "inner.txt"), "w") as f:
+                f.write("inside")
+            os.symlink("../data.txt", os.path.join(root, "out"))
+            os.symlink("inner.txt", os.path.join(root, "in"))
+            with workspace.Copies(root, 1, []) as copies:
+                with open(os.path.join(copies.dirs[0], "out")) as f:
+                    self.assertEqual(f.read(), "outside")
+                self.assertEqual(os.readlink(os.path.join(copies.dirs[0], "in")), "inner.txt")
 
 
 if __name__ == "__main__":

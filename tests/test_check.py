@@ -201,6 +201,51 @@ class DigitSpreadTest(unittest.TestCase):
         self.assertIn("--report keeps the original)", result.stdout)
 
 
+class SubjectProcessTest(unittest.TestCase):
+    def test_a_subject_that_cannot_run_is_a_start_error(self):
+        from smh.runner import SubjectError, run_subject
+        with tempfile.TemporaryDirectory() as tmp:
+            script = os.path.join(tmp, "probe.sh")
+            with open(script, "w") as f:
+                f.write("#!/bin/sh\n")                     # not executable
+            with self.assertRaises(SubjectError) as caught:
+                run_subject(script, [{"id": 0, "input": {}}])
+        self.assertEqual(caught.exception.kind, "start")
+        self.assertIn("cannot start subject", str(caught.exception))
+
+    def test_a_timeout_stops_what_the_subject_started(self):
+        from smh.runner import SubjectError, run_subject
+        marker = f"smh-test-{os.getpid()}"
+        with self.assertRaises(SubjectError) as caught:
+            run_subject(f'sh -c "sleep 37 & exec sleep 37 # {marker}"', [{"id": 0, "input": {}}], timeout=1)
+        self.assertEqual(caught.exception.kind, "timeout")
+        left = subprocess.run(["pgrep", "-f", "sleep 37"], capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [])
+
+
+class EmptyCommandTest(unittest.TestCase):
+    def test_an_empty_override_removes_the_command(self):
+        result = smh("check", "examples/gate/smh.json", "--judge", "", "--only", "python")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = smh("check", "examples/gate/smh.json", "--semantics", "")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('needs a "semantics" command, a "judge" command, or both', result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_empty_commands_in_a_config_are_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(GATE, "domain.json"), tmp)
+            for config, message in (({"semantics": "python3 x.py", "implementations": {"a": ""}},
+                                     "implementation 'a' needs a command"),
+                                    ({"semantics": "python3 x.py", "precondition": " ", "implementations": {"a": "x"}},
+                                     '"precondition" must be a command')):
+                path = write_config(tmp, {"domain": "domain.json", **config})
+                result = smh("check", path)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+
 class UnicodeLinesTest(unittest.TestCase):
     def test_line_separators_inside_strings(self):
         # U+2028 and U+0085 are line breaks for str.splitlines() and readline, not for the protocol.

@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import signal
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
@@ -95,18 +96,34 @@ def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], tim
     # str.splitlines() and Node's readline also end lines at U+2028, U+2029
     # and other characters that may appear raw in JSON strings.
     payload = "".join(json.dumps(c, ensure_ascii=True) + "\n" for c in cases)
+    if not command.strip():
+        raise SubjectError("cannot start a subject with an empty command", "start")
     try:
-        proc = subprocess.run(shlex.split(command), input=payload, capture_output=True,
-                              text=True, encoding="utf-8", cwd=cwd, timeout=timeout)
-    except FileNotFoundError as e:
+        # Its own process group, so a timeout also stops what it started (a
+        # launcher such as `cargo run` or `npx` leaves the real program behind).
+        proc = subprocess.Popen(shlex.split(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, cwd=cwd, start_new_session=True)
+    except OSError as e:
         raise SubjectError(f"cannot start subject {command!r}: {e}", "start") from e
+    try:
+        out, err = proc.communicate(payload.encode("utf-8"), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        out, err = proc.communicate()
+        return _Run(None, _text(out), _text(err))
+    try:
+        return _Run(proc.returncode, out.decode("utf-8"), err.decode("utf-8", errors="replace"))
     except UnicodeDecodeError as e:
         # The protocol is UTF-8; anything else is the subject answering wrongly.
         raise SubjectError(f"subject {command!r} wrote output that is not UTF-8 "
                            f"(byte {e.object[e.start:e.start + 1]!r} at position {e.start})", "protocol") from e
-    except subprocess.TimeoutExpired as e:
-        return _Run(None, _text(e.stdout), _text(e.stderr))
-    return _Run(proc.returncode, proc.stdout, proc.stderr)
+
+
+def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
 
 
 def _lines(stdout: str) -> List[str]:

@@ -40,6 +40,29 @@ class MutantGenerationTest(unittest.TestCase):
         self.assertIn((2, "< to <= (in an assert)"), labels)
         self.assertIn((3, "< to <="), labels)
 
+    def test_raise_and_throw_are_deleted(self):
+        from smh.mutate import mutants
+        py = "def f(x):\n    if x < 0:\n        raise ValueError('negative')\n    return x\n"
+        deleted = {(m.line, m.after) for m in mutants("x.py", py) if m.operator == "statement deleted"}
+        self.assertEqual(deleted, {(3, "        pass")})
+        js = "function f(x) {\n  if (x > 9) {\n    throw new Error('big')\n  }\n  return x\n}\n"
+        deleted = {(m.line, m.after) for m in mutants("x.js", js) if m.operator == "statement deleted"}
+        self.assertEqual(deleted, {(3, "    ;")})
+
+    def test_reach_explains_load_time_lines(self):
+        from smh import mutate
+        src = "import json\nALIAS = json.dumps\n\ndef f(x):\n    return x + 1\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "m.py")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(src)
+            cand = mutate.Candidate("statement deleted", path, 2, 1, "ALIAS = json.dumps", "pass", {path: src})
+            with mutate.SourceGuard(path) as guard:
+                never = lambda locate, shrink: mutate.Outcome("survived", "", None)
+                reach = mutate._reach(cand, {path: guard}, never)
+        self.assertIsNone(reach["reached"])
+        self.assertIn("runs when the module loads", reach["detail"])
+
     def test_equivalence_ignores_positions_but_not_behavior(self):
         # Python 3.11+ records column positions in code objects; they must not
         # make an equivalent mutant look different.
@@ -254,7 +277,7 @@ class MutateTest(unittest.TestCase):
         result = self.mutate("--jobs", "4")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("note: trying mutants one at a time", result.stderr)
-        self.assertIn("by absolute path", result.stderr)
+        self.assertIn("which a copy of", result.stderr)
         self.assertRestored()
 
     def test_subjects_do_not_write_bytecode(self):
@@ -412,6 +435,25 @@ class LanguageTest(unittest.TestCase):
             self.assertIsNotNone(ts_base)
             self.assertEqual(form("b.ts", ts.replace(": number", ":  number")), ts_base)
             self.assertNotEqual(form("c.ts", ts.replace("x < 3", "x <= 3")), ts_base)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_reach_works_in_files_the_syntax_check_cannot_read(self):
+        # Node's type stripping rejects enums: such a file is not syntax-checked,
+        # and the reach probe must not be refused for that reason either.
+        from smh import mutate
+        src = "enum Color { Red }\nexport function f(x: number): number {\n  return x + 1\n}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.ts")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(src)
+            self.assertIsNotNone(mutate.syntax_error(path, src))
+            cand = mutate.Candidate("+ to -", path, 3, 12, "  return x + 1", "  return x - 1", {path: src})
+            with mutate.SourceGuard(path) as guard:
+                survived = lambda locate, shrink: mutate.Outcome("survived", "", None)
+                unchecked = mutate._reach(cand, {path: guard}, survived, None, checkable=set())
+                checked = mutate._reach(cand, {path: guard}, survived, None, checkable={path})
+        self.assertEqual(unchecked["reached"], False)
+        self.assertIsNone(checked["reached"])
 
     @unittest.skipUnless(shutil.which("rustc"), "rustc is not installed")
     def test_rust_reach_probe_builds_in_no_std_crates(self):

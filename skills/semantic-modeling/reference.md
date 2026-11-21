@@ -21,7 +21,9 @@ run `python3 -m smh` from the checkout. Python 3.9+, no dependencies; macOS
 and Linux (not Windows).
 
 Lean models depend on the `Smh` library in the repository's `lean/` folder.
-In the model's `lakefile.toml`:
+Copy it into your work directory (its build writes `.lake/` into the folder)
+and depend on the copy in the model's `lakefile.toml`:
+`path = "smh-lean"`; or use the `git` dependency:
 
 ```toml
 [[require]]
@@ -30,7 +32,7 @@ git = "https://github.com/Lizn-zn/semantic-modeling-harness"
 subDir = "lean"
 ```
 
-(or `path = "<checkout>/lean"`). Use the Lean version in `lean/lean-toolchain`.
+Use the Lean version in `lean/lean-toolchain`.
 
 ## Commands
 
@@ -38,17 +40,23 @@ subDir = "lean"
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite` (also above 10^100 cases, as deep recursive types and long sequences reach; such domains are sampled). |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one per line, as smh sends them: `{"id": 0, "input": {...}}`. |
-| `smh check <config> [--observe FIELDS] [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--batch N] [--jobs N] [--timeout SECONDS] [--no-shrink] [--fail-fast] [--baseline REPORT] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE]` | Check implementations. The last three replace the config's entries; commands still run in the config's directory, `--domain` is relative to where you run smh. |
-| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]` (plus `--domain`, `--semantics`, `--judge`, `--sample`, `--seed`, `--timeout`, `--jobs`) | Mutation testing; see below. |
-| `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes. Paths are relative to `--root` or absolute. `check` exits 1 on changed spans, with suggested new lines when it finds the span's first and last lines; spans that only moved are reported as MOVED (exit 0). `pin` follows moved spans and refuses to re-pin changed ones without `--force` (exit 1); lines past the end of the file are an error (exit 2) until fixed. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--baseline REPORT] [--no-shrink] [--fail-fast] [--batch N] [--jobs N] [--timeout SECONDS] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE] [--observe FIELDS]` | Check implementations. The overrides replace the config's entries (an empty one, `--precondition ""`, removes it); commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --source @LIST \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]`, plus the sampling, `--batch`, `--jobs`, `--timeout` and override options of `check` | Mutation testing; see below. |
+| `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes; see G: Tracing. |
 
-Cases are sent in batches of 50,000 (`--batch N`); each batch starts each subject again, and memory stays bounded however large the domain. `timeout` applies to each subject run, i.e. to one batch.
-Runs of 500+ cases are split among up to `--jobs N` copies of the subject
-running at once (default: the CPU count, at most 8): probes must not write
-to shared files. Use `--jobs 1` for a subject that cannot run twice at once.
-Infinite domains default to 1000 random cases (seed 0), all distinct.
-Counterexamples found among random cases are shrunk unless `--no-shrink`.
-`trace pin` prints the first and last line of every span it pins.
+- Cases go to subjects in batches of 50,000 (`--batch N`); each batch starts
+  each subject again, so memory stays bounded however large the domain.
+  `timeout` applies to each subject run, i.e. to one batch.
+- Runs of 500+ cases are split among up to `--jobs N` copies of the subject
+  running at once (default: the CPU count, at most 8), so probes must not
+  write to shared files. `--jobs 1` runs one copy at a time.
+- Infinite domains default to 1000 random cases (seed 0), all distinct;
+  counterexamples among random cases are shrunk unless `--no-shrink`.
+- `trace check` exits 1 on changed spans (with suggested new lines when the
+  pinned first and last lines are found elsewhere) and reports spans that
+  only moved as MOVED (exit 0). `trace pin` follows moved spans, refuses to
+  re-pin changed ones without `--force` (exit 1), and stops on lines past the
+  end of a file (exit 2). It prints each span's first and last line.
 
 ## Config (`smh.json`)
 
@@ -67,9 +75,31 @@ Counterexamples found among random cases are shrunk unless `--no-shrink`.
 ```
 
 At least one of `semantics` and `judge`. `timeout` (seconds per subject run,
-default 600) and `jobs` (copies of a subject run at once) are optional. A command may carry arguments
-(`"semantics": "lean/.lake/build/bin/my-model python"`). Commands run in the config's directory
-and are split like a shell command line (no pipes or redirection).
+default 600) and `jobs` (copies of a subject run at once) are optional. A
+command may carry arguments (`"semantics": "lean/.lake/build/bin/my-model python"`).
+Commands run in the config's directory and are split like a shell command
+line (no pipes or redirection).
+
+## Domain file
+
+| Key | Meaning |
+|---|---|
+| `fields` | the input fields and their types (below) |
+| `observe` | the output fields compared with the semantic model; may be left out with only a judge |
+| `types` | named types for `ref`, for recursive data |
+| `steps` | the list field holding a sequence of operations, which a precondition can repair |
+| `tolerance` | per observed field: numbers need only be this close, nested ones too: `{"rel": 1e-9, "abs": 1e-12}`, or a number (absolute) |
+| `signedZero` | observed fields where -0.0 differs from 0 (by default they compare equal) |
+| `compareErrors` | `true`: two `error` answers agree only when their texts are equal |
+
+A binary tree, in the format Lean's `deriving FromJson` reads for
+`inductive Tree | leaf | node (value : Nat) (left right : Tree)`:
+
+```json
+"types": {"Tree": {"union": {"encoding": "external", "cases": {
+  "leaf": {}, "node": {"value": {"int": [0, 2]}, "left": {"ref": "Tree"}, "right": {"ref": "Tree"}}}}}},
+"fields": {"tree": {"ref": "Tree", "maxDepth": 3}}
+```
 
 ## Domain types
 
@@ -77,53 +107,33 @@ and are split like a shell command line (no pipes or redirection).
 |---|---|
 | `{"bool": true}` | `false`, `true` |
 | `{"enum": [v, ...]}` | the listed JSON values |
-| `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound. `{"int": {"min": lo, "max": hi, "edges": [3652059]}}` adds your own boundary values (with their neighbors) to random cases; `"spread": "digits"` draws random values evenly by digit count (a u128 is otherwise almost always 38–39 digits) and makes the field random-only |
+| `{"int": [lo, hi]}` | integers from lo to hi inclusive; `null` for no bound. `{"int": {"min": lo, "max": hi, "edges": [...], "spread": "digits"}}`: `edges` adds your own boundary values (with their neighbors) to random cases; `"spread": "digits"` draws random values evenly by digit count and makes the field random-only |
+| `{"float": {"min": a, "max": b, "special": false, "edges": [1e21]}}` | doubles, random only, mixed with boundary values (±0, subnormals, the largest double, 2^53, 0.1, ...) and your own `edges`; with `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (Python's `float()` and JavaScript's `Number()` read them). -0.0 counts as below 0.0: `"min": 0` leaves it out |
+| `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b, "surrogates": false}}` | strings; finite only with both `alphabet` and `maxLen` (see below) |
 | `{"optional": T}` | `null` or a T |
 | `{"list": {"of": T, "minLen": a, "maxLen": b}}` | lists of T; no `maxLen` means unbounded |
-| `{"string": {"alphabet": "ab", "minLen": a, "maxLen": b}}` | strings; finite only with both `alphabet` and `maxLen`. Random strings sometimes take a buffer-boundary length (255–257, 1023–1024, 4095–4097, 65535–65536) when `maxLen` allows. `"surrogates": true` adds lone U+D800 and U+DFFF |
-
-Strings without `alphabet` are random only: letters, digits, and 15% boundary
-characters (space, newline, tab, NUL, `"`, `\`, `é`, `e`+combining accent,
-zero-width space, `中`, `😀`). They never contain separators such as `/` or
-`.`. With an `alphabet`, characters come only from it (no built-in boundary
-characters), and a character repeated in the alphabet is drawn more often in
-random cases; enumeration lists each string once.
-| `{"float": {"min": a, "max": b, "special": false, "edges": [1e21]}}` | doubles, random only; boundary values mixed in (±0, subnormals, the largest double, 2^53, 0.1, ...) plus your own `edges`; with `"special": true` also NaN and ±∞, sent as the strings `"NaN"`, `"Infinity"`, `"-Infinity"` (read them with `float()` / `Number()`). -0.0 counts as below 0.0: `"min": 0` leaves it out |
 | `{"record": {"x": T1, "y": T2}}` | objects with these fields |
 | `{"map": {"keys": K, "values": V, "minLen": a, "maxLen": b}}` | objects with distinct keys (K: a `string` type or an `enum` of strings) |
-| `{"ref": "Tree", "maxDepth": 3}` | a value of a named type from the domain's `"types"`; recursive definitions give trees. `maxDepth` bounds the recursion (finite, enumerable); without it, random and growing with the case size. Out of depth, a union case needing the type is left out and a list or map of it is empty |
-| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; with `"encoding": "external"`, `{"push": {"x": ...}}` or `"pop"` (Lean's derived format); `weights` (optional, default 1 each) only changes how often a case is drawn in random cases |
+| `{"union": {"tag": "op", "cases": {"push": {"x": T}, "pop": {}}, "weights": {"pop": 0.2}}}` | `{"op": "push", "x": ...}` or `{"op": "pop"}`; with `"encoding": "external"`, `{"push": {"x": ...}}` or `"pop"` (Lean's derived format); `weights` (default 1 each) only changes how often a case is drawn |
+| `{"ref": "Tree", "maxDepth": 3}` | a value of a named type from `types`. `maxDepth` bounds the recursion (finite, enumerable); without it, random and growing with the case size. Out of depth, a union case needing the type is left out and a list or map of it is empty |
 
-The domain file: `{"types": {name: type, ...}, "fields": {name: type, ...}, "observe": [output field, ...], "steps": name, "tolerance": {field: tol}}`.
-`types` (optional) defines named types for `ref`, e.g. a binary tree:
-
-```json
-"types": {"Tree": {"union": {"encoding": "external", "cases": {
-  "leaf": {}, "node": {"value": {"int": [0, 2]}, "left": {"ref": "Tree"}, "right": {"ref": "Tree"}}}}}}
-```
-
-With `"encoding": "external"` this is exactly the JSON `deriving FromJson` reads for
-`inductive Tree | leaf | node (value : Nat) (left right : Tree)` in Lean.
-`tolerance` (optional) makes numbers in an observed field (nested ones too)
-need only be close: `{"rel": 1e-9, "abs": 1e-12}`, or a number for an absolute
-tolerance.
-`observe` may be omitted when only a judge is used. `steps` (optional) names
-the list field holding a sequence of operations, which a precondition can
-repair.
+Strings without `alphabet` are random only: letters, digits and 15% boundary
+characters (space, newline, tab, NUL, `"`, `\`, `é`, `e`+combining accent,
+zero-width space, `中`, `😀`), never separators such as `/` or `.`. With an
+`alphabet`, characters come only from it, and a character repeated in it is
+drawn more often in random cases. Random strings now and then take a
+buffer-boundary length (255–257, 1023–1024, 4095–4097, 65535–65536) when
+`maxLen` allows. `"surrogates": true` adds lone U+D800 and U+DFFF.
 
 ## Protocol
 
 One JSON object per line, UTF-8, both ways. smh writes input with every
 non-ASCII character escaped (`"\u00e9"`), so line readers that also end lines
 at U+2028 (Node's `readline`) are safe; answers may contain raw UTF-8, and
-only `\n` ends a line. All input is written at once and then stdin is closed. The subject must answer every id exactly once (any
-order), with the integer id it was sent, and exit 0. `output` must be an
-object. Stderr is ignored, except that its last lines are shown on a crash.
-
-Exit 2 means the check could not be completed. On a crash smh reruns halves
-of the cases to name the one that crashes it; if neither half crashes alone,
-the subject keeps state between cases. On a timeout it names the first case
-left unanswered.
+only `\n` ends a line. All input is written at once, then stdin is closed.
+The subject must answer every id exactly once (any order), with the integer
+id it was sent, and exit 0. `output` must be an object. Stderr is ignored,
+except that its last lines are shown on a crash.
 
 - semantics and implementations: in `{"id": 7, "input": {...}}`, out
   `{"id": 7, "output": {...}}` or `{"id": 7, "error": "..."}`.
@@ -138,70 +148,19 @@ left unanswered.
   `{"id": 7, "verdict": "accept"}` or
   `{"id": 7, "verdict": "reject", "reason": "..."}`.
 
-## Mutation testing
+Exit 2 means the check could not be completed: never a pass. On a crash smh
+reruns halves of the cases to name the one that crashes it; if neither half
+crashes alone, the subject keeps state between cases. On a timeout it names
+the first case left unanswered, and stops everything the subject started.
 
-`smh mutate` changes the implementation one mutant at a time and runs the
-check on each. The check must pass on the unchanged code first.
-
-- `--source FILE[:START-END]`: generated mutants (comparison and logic
-  operators, `true`/`false`, constants + 1, dropped negations, deleted calls
-  and assignments; comments, strings and C preprocessor lines untouched).
-- `--patch DIFF`: a hand-written bug as a unified diff. Paths in it are
-  relative to where smh runs, `a/`/`b/` prefixes optional; text before the
-  diff is the description. Applied with the `patch` command.
-- Outcomes: `killed`, `crashed`, `timeout`, `fixes-known` (all detected),
-  `survived`,
-  `invalid` (does not parse/build: Python compiled in process, JavaScript
-  `node --check`, TypeScript with Node's type stripper, C/C++
-  `cc -fsyntax-only`, or `--build CMD` exiting non-zero) and `equivalent`
-  (the compiler produces the same code: Python bytecode, V8 bytecode for
-  JavaScript and TypeScript, optimized assembly for C and Rust). Bytecode
-  only drops what the compiler discards (spacing, code after a `return`);
-  optimized assembly also catches some real equivalents. A redundant guard
-  (`< 0` vs `<= 0` where 0 gives the same result anyway) compiles
-  differently in every language: classify those survivors yourself. The
-  score is detected / (killed + crashed + timeout + fixes-known + survived).
-  `fixes-known` (with `--baseline`): no new failure, but known differences
-  no longer occur; the detail says how many and `example` shows one. Such a
-  mutant often fixes a known bug: read it, it may be the fix to report.
-- `--source @LIST` reads `FILE[:START-END]` specs from a file, one per line.
-- Mutants are tried several at a time (`--jobs N`, as for `check`): each
-  worker gets a copy of the smallest directory holding the config and the
-  mutated files, and the originals are never changed by a worker. Version
-  control, `node_modules`, `.lake`, virtualenvs and build output are linked
-  rather than copied, unless a mutated file is inside them. Commands must
-  reach the implementation by relative paths; one that names it by absolute
-  path, or a copy over 20,000 files or 500 MB, makes smh try mutants one at a
-  time (it says so). Subjects run with `PYTHONDONTWRITEBYTECODE=1`, so a
-  stale `.pyc` never stands in for a mutant.
-- Statement deletion: Python statements, C-like statements ending in `;`,
-  and JavaScript or TypeScript lines that are whole statements without one.
-- TypeScript and Rust: `<` and `>` are mutated only with spaces around them
-  (comparisons as formatters write them), not in `Vec<u8>` or
-  `Array<number>`; Rust macro calls (`println!`) keep their `!`.
-- Rust needs `--build "cargo build --release"` (smh does not check Rust
-  syntax itself): smh builds the unchanged code first, then each mutant, and
-  each parallel worker builds into its own empty `target/` (the first build
-  in each compiles the dependencies). Equivalence compares the optimized
-  assembly of the mutated file when it compiles on its own (no `crate::`
-  paths or dependencies). Release builds wrap on integer overflow where debug
-  builds panic: say which one you check.
-- Each survivor gets a reach diagnosis: smh inserts a crash at its line
-  (`raise SystemExit(97)`, `process.exit(97);`, `__builtin_trap();`, ...) and
-  reruns the check. `reached: false` means no case runs the line. `reached:
-  null` means no crash could be inserted there (a declaration, an unsupported
-  language, or a line that runs when the module loads: module or class level,
-  a `def` header, a top-level C declaration).
-- In C/C++, a mutant inside `#if`/`#ifdef` is never called equivalent: the
-  equivalence build uses plain flags, which may compile that code out.
-- Every hand-written bug that is caught is printed with an input that shows
-  it. Among random cases that input is shrunk (several of the smallest
-  killing inputs are shrunk, the smallest result kept), so it is usually the
-  minimal example to report; `--no-shrink` turns this off, `--shrink-all`
-  also shrinks for generated mutants (slower).
-- Files are edited in place and restored; a leftover `FILE.smh-mutate-backup`
-  means an interrupted run. Each mutant may take 10x the unmutated run (at
-  least 5 s).
+**Comparison** is strict JSON equality on the observed fields: `true` differs
+from `1`, a missing field differs from `null`, `1` equals `1.0`; numbers
+within a field's `tolerance`; a non-finite double equals its string form
+(`NaN` and `"NaN"`); -0.0 equals 0 unless the field is in `signedZero`. Two
+`error` answers agree unless `compareErrors` is set. When the specification
+names the exception (ValueError, not OverflowError), have probes and model
+report the class name only and set `compareErrors`; otherwise a wrong
+exception class goes unnoticed.
 
 ## Baseline
 
@@ -212,53 +171,116 @@ other failure is new, including a known input whose answers changed. Known
 differences that no longer occur are noted (`noLongerSeen`). A report written
 by a baseline run lists the known failures it saw (`knownMismatches`,
 `knownRejections`), so it can be the next baseline, even written over the
-baseline file itself. A report whose results were truncated cannot be a
-baseline. Shrinking only keeps inputs whose failures are new. With `mutate`, the unchanged
-code must have no new failures; new failures, or known ones that disappear
-(`fixes-known`), detect a mutant. Baselines are matched by implementation
-name: smh warns when the baseline has no results for a name it checks
-(renamed in the config, or a new implementation).
+baseline file itself. A truncated report cannot be a baseline. Shrinking only
+keeps inputs whose failures are new. Baselines are matched by implementation
+name: smh warns when the baseline has no results for a name it checks.
 
-## Mutant report
+## Mutation testing
 
-`smh mutate --report` writes `{"run": {...}, "score": {...}, "mutants": [...]}`.
-`run` has `jobs` (processes in all) and `workers` (mutants tried at once).
-`score` has `killed`, `crashed`, `timeout`, `fixes-known`, `survived`, `invalid`,
-`equivalent`, `valid`, `detected` and `percent`. Each mutant has `label` (the
-operator or the patch and its description), `path`, `line`, `column`,
-`before`, `after` (empty for inserted or deleted lines), `patch` (a
-hand-written bug), `status` (one of the outcomes above), `detail`, `example`
-(an input that showed it, when known), `exampleShrunk` and, for survivors,
-`reach`: `{"reached": true|false|null, "detail": ...,
-"example": ...}`.
+`smh mutate` changes the implementation one mutant at a time and runs the
+check on each. The check must pass on the unchanged code first (with
+`--baseline` for known differences); with `--build`, smh builds the unchanged
+code before that check.
 
-## Report file
+**Mutants.**
+- `--source FILE[:START-END]` (repeatable; `@LIST` reads such specs from a
+  file, one per line): comparison and logic operators, `true`/`false`,
+  constants + 1, dropped negations, deleted statements. Comments, strings and
+  C preprocessor lines are left alone. Deleted statements are assignments and
+  calls (in Python; in C-like languages when they end in `;`; in JavaScript or
+  TypeScript also lines that are whole statements without one) and a `raise`
+  or `throw` on its own line (the code then goes on where it should fail). In TypeScript and Rust, `<`
+  and `>` are mutated only with spaces around them (not in `Vec<u8>` or
+  `Array<number>`), and Rust macro calls (`println!`) keep their `!`. Labels ending
+  "(in an assert)" change an assertion.
+- `--patch DIFF`: a hand-written bug as a unified diff. Paths are relative to
+  where smh runs, `a/`/`b/` prefixes optional; text before the diff is the
+  description. Applied with the `patch` command.
 
-`--report FILE` writes:
+**Outcomes.** `killed`, `crashed`, `timeout` and `fixes-known` count as
+detected; `survived` as missed; `invalid` and `equivalent` are left out. The
+score is detected / (detected + survived).
+- `fixes-known` (with `--baseline`): no new failure, but known differences no
+  longer occur; the detail says how many, `example` shows one. Often the fix
+  for a known bug: read it.
+- `invalid`: does not parse or build. Python is compiled in process,
+  JavaScript checked with `node --check`, TypeScript with Node's type
+  stripper (skipped for a file it rejects unchanged, such as one with enums),
+  C/C++ with `cc -fsyntax-only`; Rust and other languages need `--build CMD`,
+  whose first `error` line is the detail.
+- `equivalent`: the compiler produces the same code (Python bytecode, V8
+  bytecode for JavaScript and TypeScript, optimized assembly for C and Rust;
+  for Rust only when the file compiles on its own). Bytecode only drops what
+  the compiler discards (spacing, code after a `return`); optimized assembly
+  also catches some real equivalents. A redundant guard (`< 0` vs `<= 0`
+  where 0 gives the same result anyway) compiles differently everywhere:
+  classify those survivors yourself. In C/C++, a mutant inside `#if`/`#ifdef` is
+  never called equivalent (the equivalence build may compile it out).
+- `crashed`: a crashing hand-written bug comes with the input that crashes
+  it; a generated one with the last line of stderr.
+
+**Survivors** get a reach diagnosis: smh inserts a crash at the line
+(`raise SystemExit(97)`, `process.exit(97);`, `__builtin_trap();`,
+`{ extern crate std; std::process::exit(97); }`, ...), rebuilds with
+`--build`, and reruns the check. `reached: false`: no case runs the line.
+`reached: true`: some case does (with an example), but none shows the
+change. `reached: null`: unknown, and the detail says why: the line runs when
+the module loads (module or class level, a definition), or no crash can be
+inserted or built there, or the language has no crash statement in smh. `smh mutate` prints survivors
+grouped by these diagnoses.
+
+**Examples.** Every caught hand-written bug is printed with an input that
+shows it, shrunk among random cases (several of the smallest killing inputs
+are shrunk, the smallest result kept); `--no-shrink` turns this off,
+`--shrink-all` also shrinks for generated mutants.
+
+**Running.** Mutants are tried several at a time (`--jobs N`). Each worker
+gets a copy of the smallest directory holding the config and the mutated
+files, so the originals are never changed by a worker. Version control,
+`node_modules`, `.lake`, virtualenvs and build output are linked rather than
+copied, unless a mutated file is inside them; with `--build`, each copy
+builds into its own empty `target/`, `build/` or `dist/` (the first build in
+each compiles the dependencies). Commands must reach the implementation by
+paths relative to the config, inside that directory: an absolute path, or one
+leading out of it, makes smh try mutants one at a time, in place, as does a
+copy over 20,000 files or 500 MB (smh says why). In place, files are restored
+after each mutant, a leftover `FILE.smh-mutate-backup` means an interrupted
+run, and the restored code is rebuilt at the end. Each subject run of a
+mutant may take 10x the unmutated check (at least 5 s), times the number of
+workers (they share the CPU), and never more than the config's `timeout`. A
+mutant that loops forever costs that long, so set a `timeout` of a few times
+the unmutated check before mutating: `"timeout": 600` lets each such mutant
+run for minutes. Subjects run with `PYTHONDONTWRITEBYTECODE=1`, so a stale
+`.pyc` never stands in for a mutant.
+
+## Reports
+
+`check --report FILE`:
 
 ```json
 {"run": {"smh": "0.1.0", "config": "/abs/smh.json", "mode": "exhaustive",
-         "cases": 87381, "batch": 50000, "domainSize": 87381, "seed": null, "observe": ["result"],
-         "semantics": "...", "judge": null, "timeout": 600, "shrink": false},
+         "cases": 87381, "batch": 50000, "jobs": 8, "domainSize": 87381, "seed": null,
+         "observe": ["result"], "semantics": "...", "judge": null, "timeout": 600, "shrink": false},
  "results": {"python": {"command": "python3 probe.py", "mismatchCount": 0, "rejectionCount": 0,
                         "mismatches": [], "rejections": [], "truncated": false}}}
 ```
 
 `mode` is `exhaustive`, `sample` (part of a finite domain) or `random` (an
-infinite domain). Each result also has `mismatchCount` and `rejectionCount`
-(exact), and `truncated`: at most 10,000 of each are kept in the report. Each mismatch has `input`, `semantics`, `implementation`,
-`at` (where they first differ) and, when shrunk, `shrunk` with the same fields.
+infinite domain). `mismatchCount` and `rejectionCount` are exact; at most
+10,000 of each are kept (`truncated`). Each mismatch has `input`,
+`semantics`, `implementation`, `at` (where they first differ) and, when
+shrunk, `shrunk` with the same fields. With a baseline, results also have
+`knownCount`, `knownMismatches`, `knownRejections` and `noLongerSeen`.
 
-## Comparison
-
-Comparison is strict JSON equality on the observed fields (within any
-per-field `tolerance` for numbers; a non-finite double equals its string
-form, e.g. `NaN` and `"NaN"`): `true` differs from
-`1`, a missing field differs from `null`, `1` equals `1.0`. Two `error`
-answers agree, unless the domain has `"compareErrors": true`: then their texts
-must be equal too. When the specification names the exception (ValueError,
-not OverflowError), have probes and model report the class name only, and
-set `compareErrors`; otherwise a wrong exception class goes unnoticed.
+`mutate --report FILE` writes `{"run": {...}, "score": {...}, "mutants": [...]}`.
+`run` adds `jobs` (processes in all) and `workers` (mutants tried at once).
+`score` has `killed`, `crashed`, `timeout`, `fixes-known`, `survived`,
+`invalid`, `equivalent`, `valid`, `detected` and `percent`. Each mutant has
+`label` (the operator, or the patch and its description), `path`, `line`,
+`column`, `before`, `after` (empty for inserted or deleted lines), `patch`,
+`status`, `detail`, `example` (an input that showed it, when known),
+`exampleShrunk` and, for survivors, `reach`:
+`{"reached": true|false|null, "detail": ..., "example": ...}`.
 
 ## Probe templates
 
@@ -429,6 +451,10 @@ JSON for Lean types:
   loses member order. When order matters (serializers, ordered dicts), send a
   list of `{"k": ..., "v": ...}` members and reject duplicate keys in a
   precondition.
+- Optional fields: derived `ToJson` leaves out an `Option` field that is
+  `none` instead of writing `null`, and smh compares a missing field as
+  different from `null`. When the code writes `null`, write `ToJson` by hand
+  (or send the field always, as `null` or a value, from both sides).
 - Doubles: use `Smh.F64` (`structure Output where v : Smh.F64 deriving ToJson`),
   not `Float`: Lean's own `ToJson Float` rounds (0.30000000000000004 → 0.3,
   5e-324 → 0). `Smh.F64` is exact for every double except the sign of zero:
@@ -482,7 +508,7 @@ defaultTargets = ["my-semantics"]
 
 [[require]]
 name = "smh"
-path = "<checkout>/lean"
+path = "smh-lean"                  # your copy of the repository's lean/
 
 [[lean_lib]]
 name = "MyModel"
@@ -536,18 +562,15 @@ The workflow in `SKILL.md` points here as "→ G: section".
   size. Exhaustive runs go in batches, so millions of cases are fine when a
   subject is fast (3.6 million took a little over two minutes); beyond that,
   or for slow subjects, use `--sample N`. `smh count` counts before any
-  precondition. A precondition can
-  drop a large share (duplicate keys in small key alphabets); its statistics
-  line gives the cases actually checked.
+  precondition, which can drop a large share (duplicate keys in small key
+  alphabets); its statistics line gives the cases actually checked.
 - Then widen (drop `maxLen`, `{"int": [0, null]}`, strings without `maxLen`):
   `check` generates distinct random cases from a seed and shrinks
   counterexamples.
-- **Strings.** `{"string": {}}` draws letters, digits and boundary characters
-  only: no `/`, `.`, `,` or other separators. For structured text (paths, CSV,
-  URLs, commands) give an `alphabet` with the separators, two or more distinct
-  names (to tell which one an operation acted on), and the boundary characters
-  you want: an alphabet replaces the built-in ones. A character repeated in
-  the alphabet is drawn more often; enumeration is unchanged.
+- **Strings.** The built-in characters hold no separators. For structured
+  text (paths, CSV, URLs, commands) give an `alphabet` with the separators,
+  two or more distinct names (to tell which one an operation acted on), and
+  the boundary characters you want: an alphabet replaces the built-in ones.
 - **Binary data** travels as JSON: a base64 string or a list of byte values
   (`{"list": {"of": {"int": [0, 255]}}}`, which shrinks well), decoded by the
   probe and the model alike.
@@ -573,6 +596,19 @@ The workflow in `SKILL.md` points here as "→ G: section".
   wide ranges, uniform values are nearly all as long as the bound: use
   `"spread": "digits"` and `edges` at the type's limits, then check with
   `smh enumerate` that every length you care about occurs.
+- **Equal elements.** When answers differ only in which of several equal
+  elements comes first (stable sorting, `insort_left` vs `insort_right`,
+  first-match vs last-match), plain values make those bugs invisible: send
+  elements that compare equal but stay distinguishable, such as
+  `{"key": 1, "tag": 3}` compared by key (the probe wraps them in an object
+  ordered by key only), and observe the tags.
+- **Inputs that must be sorted, heap-ordered or otherwise shaped.** A
+  precondition alone leaves random valid inputs tiny (few random lists are
+  sorted). Generate the shape instead: send what determines it (counts per
+  value, gaps between consecutive values) and have the probe and the model
+  build the input the same way, stated in the probe; keep the precondition
+  for the edges you send as they are. Then count the distribution over valid
+  cases (the `precondition:` line), not over all of them.
 - **Check the distribution.** Run `smh enumerate domain.json --sample 1000` and
   count how often the patterns your rules are about occur (a `..` that cancels
   a name, a pop after a wrap-around). If only a few percent, bias the alphabet,
@@ -615,6 +651,12 @@ The workflow in `SKILL.md` points here as "→ G: section".
   invalid steps: both hide what the specification says.
 - Watch the `precondition:` line smh prints; if most inputs are invalid,
   reshape the domain.
+- Undefined or answered? When the docs are silent on an edge (`hi < lo`, a
+  negative `hi`), guessing strict (ground rule 6) means giving it an answer
+  and reporting the implementations that differ, with the question for the
+  user. Use a precondition when the docs call the input invalid or say the
+  result is unspecified, or when an answer would only restate one
+  implementation's accident.
 - What the code does on invalid input is a separate question. If rejecting it
   is specified (an error, an exception), check that separately, without the
   precondition, with the model answering `error` for invalid inputs.
@@ -656,6 +698,7 @@ The workflow in `SKILL.md` points here as "→ G: section".
   rounding) usually need `decide +kernel`: plain `decide` and `rfl` get stuck
   on ordinary `Int`, `List` and `Rat` computations, not only on doubles. A
   long tuple may have no `Decidable` equality instance; compare `List`s.
+  `Except` has none either: state examples on `(f i).toOption`.
 - Several correct answers, or a spec saying what an answer must satisfy: write
   a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
   `Smh.serveJudge` for reasons. Unique answers go in `observe` against
@@ -671,10 +714,8 @@ The workflow in `SKILL.md` points here as "→ G: section".
 - Preconditions: `Smh.servePrecondition`, with `Smh.firstForbidden init
   allowed next steps` for a state machine (`examples/ringbuffer/lean`).
 - `Smh` uses Lean core only: no Mathlib (no `tauto`, `aesop`); `simp`,
-  `omega`, `decide`, `rcases` and core `List`/`String` lemmas are there. Its
-  first build writes `.lake/` inside the smh checkout's `lean/`; if you must
-  not touch that checkout, copy `lean/` into your work directory and point
-  `path` at the copy, or use the `git` dependency.
+  `omega`, `decide`, `rcases` and core `List`/`String` lemmas are there.
+  Depend on a copy of it in your work directory (Install).
 - `sorry` is fine while drafting; list every one in the report.
 - Rebuild before every check and stop if `lake build` fails: smh runs
   whatever executable is there, and a stale one produces bogus mismatches.
@@ -700,9 +741,10 @@ The workflow in `SKILL.md` points here as "→ G: section".
   against the model's rules, fix the model or the span's `lines`, rerun the
   check, and only then `smh trace pin --force`. The same goes for a span
   whose `lines` you corrected after pinning (an off-by-one): fix `lines`,
-  check the first and last lines `pin` prints, and pin with `--force`. smh suggests new lines when it
-  finds the span's pinned first and last lines elsewhere in the file; a
-  rewrite leaves no such trace, so find each definition by reading.
+  check the first and last lines `pin` prints, and pin with `--force`. smh
+  suggests new lines when it finds the span's pinned first and last lines
+  elsewhere in the file; a rewrite leaves no such trace, so find each
+  definition by reading.
 - A new version of the code does not change the model by itself: the rules
   come from the docs. Change the model only where the documented behavior
   changed, and record differences between versions as results.
@@ -753,14 +795,12 @@ The workflow in `SKILL.md` points here as "→ G: section".
    `smh mutate smh.json --impl NAME --patch bugs/one.diff --patch bugs/two.diff --report bugs.json`
 3. **Generated mutants** for breadth:
    `smh mutate smh.json --impl NAME --source path/to/code.py:START-END --report mutants.json`.
-   Labels ending "(in an assert)" change an assertion: survivors among them
-   are usually weakened checks, equivalent unless the assertion is how the
-   code reports errors. A crashed mutant's detail ends with the last line of
-   its stderr (often an exception when the module loads).
    Point `--source` at lines the implementation runs for this unit, not the
-   probe or the model. Use `--build` for Rust and for languages other
-   than Python, JavaScript, TypeScript and C, so mutants that do not build
-   count as invalid.
+   probe or the model (`@LIST` with the spans from `trace.json` works well).
+   Use `--build` for Rust and for languages other than Python, JavaScript,
+   TypeScript and C, so mutants that do not build count as invalid.
+   Survivors labeled "(in an assert)" are usually weakened checks:
+   equivalent, unless the assertion is how the code reports errors.
 4. **Known differences.** `smh mutate` needs a check that passes on the
    unchanged code. With known, classified differences, pass the saved report
    as `--baseline`; do not narrow the domain or write a precondition to hide

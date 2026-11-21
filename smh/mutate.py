@@ -167,6 +167,10 @@ _C_KEYWORDS = {"return", "if", "else", "for", "while", "do", "switch", "case", "
 _STATEMENT = re.compile(r"^(\s*)([A-Za-z_][\w.\[\]\->]*)\s*(\(.*\)|[-+*/%|&^]?=(?!=).*|\+\+|--)\s*;?\s*$")
 
 
+_RAISE = re.compile(r"^(\s*)raise\b")
+_THROW = re.compile(r"^(\s*)throw\b")
+
+
 def _deletions(path: str, text: str, mask: List[bool], line_starts: List[int]) -> List[Tuple[int, str]]:
     """(line number, replacement line) for each statement that can be deleted."""
     ext = os.path.splitext(path)[1].lower()
@@ -177,6 +181,13 @@ def _deletions(path: str, text: str, mask: List[bool], line_starts: List[int]) -
              for no, line in enumerate(lines)]
     out = []
     for no, code in enumerate(codes, 1):
+        # A raise or throw left out: the code goes on where it should have
+        # failed, a common real bug. (One spanning lines leaves its rest
+        # behind, which the syntax check turns into an invalid mutant.)
+        thrown = _RAISE.match(code) if python else (_THROW.match(code) if ext in _JS | _TS else None)
+        if thrown:
+            out.append((no, thrown.group(1) + ("pass" if python else ";")))
+            continue
         m = _STATEMENT.match(code)
         if not m or m.group(2).split(".")[0] in keywords:
             continue
@@ -707,10 +718,6 @@ def _run_forked(candidates: List[Candidate], workers: List[Worker], paths: List[
     """Yield (index, record) as forked workers finish candidates."""
     ctx = multiprocessing.get_context("fork")
     tasks, out = ctx.Queue(), ctx.Queue()
-    for k in range(len(candidates)):
-        tasks.put(k)
-    for _ in workers:
-        tasks.put(None)
 
     def child(worker: Worker) -> None:
         guards = {p: SourceGuard(worker.path(p)) for p in paths}
@@ -734,6 +741,11 @@ def _run_forked(candidates: List[Candidate], workers: List[Worker], paths: List[
     procs = [ctx.Process(target=child, args=(w,), daemon=True) for w in workers]
     for proc in procs:
         proc.start()
+    # Fed after forking: the queue's feeder thread must not exist at fork time.
+    for k in range(len(candidates)):
+        tasks.put(k)
+    for _ in workers:
+        tasks.put(None)
     finished, error = 0, None
     try:
         while finished < len(procs):
@@ -792,23 +804,31 @@ def _try(cand: Candidate, guards: Dict[str, "SourceGuard"], original_forms: Dict
         record["example"] = outcome.example
         record["exampleShrunk"] = outcome.shrunk
     if outcome.status == "survived":
-        record["reach"] = _reach(cand, guards, check, build)
+        record["reach"] = _reach(cand, guards, check, build, checkable)
     return record
 
 
 def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
            check: Callable[[bool, bool], Outcome],
-           build: Optional[Callable[[], Optional[str]]] = None) -> Dict[str, object]:
+           build: Optional[Callable[[], Optional[str]]] = None,
+           checkable: Optional[set] = None) -> Dict[str, object]:
     """Does any case run the survivor's line? Crash there and see whether the check notices."""
     guard = guards.get(os.path.abspath(cand.path))
     if guard is None:
         return {"reached": None, "detail": "unknown"}
     probe = reach_probe(cand.path, guard.original, cand.line)
     if probe is None:
-        return {"reached": None, "detail": "unknown: no crash statement for this language or line"}
+        lines = guard.original.split("\n")
+        if os.path.splitext(cand.path)[1].lower() not in _CRASH:
+            why = "no crash statement is known for this language"
+        elif 1 <= cand.line <= len(lines) and not _inside_function(cand.path, lines, cand.line):
+            why = "the line runs when the module loads (module or class level, a definition), not per case"
+        else:
+            why = "no place inside this line's block to insert a crash"
+        return {"reached": None, "detail": f"unknown: {why}"}
     try:
         guard.write(probe)
-        if syntax_error(guard.path, probe):
+        if (checkable is None or os.path.abspath(cand.path) in checkable) and syntax_error(guard.path, probe):
             return {"reached": None, "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
         failed = build() if build is not None else None
         if failed is not None:

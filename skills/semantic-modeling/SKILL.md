@@ -7,9 +7,11 @@ description: Write a semantic model (a formal, executable description, preferabl
 
 You write a **semantic model** of some code: what it should do, as an executable
 definition (never a machine-learning model). `smh` runs the model and the real
-code on the same inputs and lists every input where they disagree. A model that
-agrees with the code on every checked input is one whose proofs say something
-about the code.
+code on the same inputs and lists every input where they disagree. Two things
+must hold before the model's proofs say something about the code: the model is
+**correct** (it says what the code is meant to do: steps 1–5) and it is
+**accurate** (the code does what the model says: steps 7–8). Step 9 shows the
+check is strong enough that code differing from the model would be caught.
 
 This file is the workflow. `reference.md` (next to it) has the commands, the
 formats, templates, and the detailed guidance each step points to as
@@ -92,15 +94,16 @@ It calls the real code, replaces every external dependency with the value in
 `input`, starts each case from fresh state, reports failures as `error`
 (the exception's class; set `"compareErrors": true` when the class is
 specified) instead of crashing, reads to end of input and exits 0. One probe
-may serve several implementations, selected by an argument. → reference: Probe templates
+may serve several implementations, selected by an argument.
+→ reference: Probe templates
 
 ### 5. Write the semantic model
 Prefer Lean: computable definitions served by the `Smh` library
 (`Smh.serve`; `Smh.serveSpec` for a decidable spec as a judge,
 `Smh.serveJudgeExcept` when the judge must accept specified failures;
 `Smh.servePrecondition`). Derive JSON instances; use `Smh.F64` for doubles
-(it cannot carry the sign of zero). The definition you prove theorems about must be the
-one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
+(it cannot carry the sign of zero). The definition you prove theorems about
+must be the one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
 integers. List any `sorry` in the report. A short reference model in another
 language is a stepping stone, later checked against the Lean one. → G: Lean models
 
@@ -109,9 +112,9 @@ Write `trace.json` (model definition → file and line span, or document and
 version), run `smh trace pin`, and check the first and last lines it prints.
 When the code changes, `smh trace check` names the spans to re-read; re-pin a
 changed span (`--force`) only after the model matches it again (the check
-passes with a baseline of classified differences). → G: Tracing
-For code without source on disk, pin a snapshot or version and say what will
-not be detected. → G: Tracing
+passes with a baseline of classified differences). For code without source on
+disk, pin a snapshot or version and say what will not be detected.
+→ G: Tracing
 
 ### 7. Check
 `smh check smh.json --report report.json`. Exit 0 agrees, 1 has
@@ -135,7 +138,8 @@ remain unexplained. When all are classified, save the report: as `--baseline`
 it makes exactly those differences known in later runs. → G: Triage
 
 ### 9. Show the check can fail
-A clean run proves little on its own.
+A clean run proves little on its own: the domain may miss the inputs, or
+`observe` the fields, where code and model would part.
 - Break one rule in a model that currently **passes** (behind a flag) and
   confirm the check fails (`--show 1`, no `--report`: these reports are large).
 - Write 3–10 **realistic bugs** this code could contain as patches and run
@@ -144,7 +148,8 @@ A clean run proves little on its own.
 - Classify every survivor by its reach diagnosis: not reached (widen the
   domain or add an operation that reaches that state, guarded by a
   precondition; or unreachable through this interface), reached but unseen
-  (add the input, the observed field, or tighten the judge), or equivalent
+  (add the input, the observed field, or tighten the judge), reach unknown
+  (read the line: load-time code can still be a real gap), or equivalent
   (say why). A surviving realistic bug matters most. A `fixes-known` mutant
   may be the fix for a known bug: read it.
 → G: Mutation testing

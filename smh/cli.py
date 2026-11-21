@@ -116,17 +116,29 @@ class _Setup(argparse.Namespace):
 def _setup(args: argparse.Namespace) -> _Setup:
     with open(args.config, encoding="utf-8") as f:
         config = json.load(f)
+    if not isinstance(config, dict):
+        raise ValueError(f"{args.config}: the config must be a JSON object")
+    # An override replaces the config's command; an empty one removes it
+    # (`--precondition ""` checks without the precondition).
     for key, override in (("semantics", args.semantics), ("judge", args.judge),
                           ("precondition", args.precondition)):
         if override is not None:
-            config[key] = override
-    if not isinstance(config, dict):
-        raise ValueError(f"{args.config}: the config must be a JSON object")
+            if override.strip():
+                config[key] = override
+            else:
+                config.pop(key, None)
+    for key in ("semantics", "judge", "precondition"):
+        if key in config and (not isinstance(config[key], str) or not config[key].strip()):
+            raise ValueError(f'{args.config}: "{key}" must be a command, got {config[key]!r} '
+                             f'(leave it out, or pass --{key} "" to check without it)')
     if "domain" not in config and not args.domain:
         raise ValueError(f'{args.config}: needs a "domain" (the domain file, relative to the config)')
     impls = config.get("implementations")
     if not isinstance(impls, dict) or not impls:
         raise ValueError(f'{args.config}: needs "implementations", an object mapping names to commands')
+    for name, command in impls.items():
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError(f'{args.config}: implementation {name!r} needs a command, got {command!r}')
     semantics_cmd, judge_cmd = config.get("semantics"), config.get("judge")
     if semantics_cmd is None and judge_cmd is None:
         hint = ' (the "model" key was renamed to "semantics")' if "model" in config else ""
@@ -429,9 +441,11 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     workers_n, why_not = min(jobs, len(candidates)), ""
     root = workspace_mod.root_for([st.base] + [p for c in candidates for p in c.texts])
     if workers_n > 1:
-        if workspace_mod.mentions(impl_cmd, root) or workspace_mod.mentions(args.build, root):
-            why_not = (f"the implementation or --build command names files under {root} by absolute path, "
-                       "so a copy would still run the originals; use relative paths")
+        bypass = workspace_mod.bypasses(impl_cmd, st.base, root) or workspace_mod.bypasses(args.build, st.base, root)
+        if bypass:
+            why_not = (f"the implementation or --build command names {bypass}, which a copy of {root} would not "
+                       "redirect (an absolute path, or one leading out of it), so the copies would run the "
+                       "originals; use paths relative to the config, inside that directory")
         elif os.path.dirname(root) == root or root == os.path.expanduser("~"):
             why_not = f"the files to mutate and the config only share {root}"
         else:

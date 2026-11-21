@@ -14,6 +14,7 @@ linked instead, unless they hold a file to mutate.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import tempfile
 from typing import Iterable, List, Optional
@@ -82,12 +83,17 @@ def _walk(src: str, needed: set, heavy: bool = False):
             yield entry.path, "file"
 
 
-def _copy(src: str, dst: str, needed: set, heavy: bool = False, fresh_builds: bool = False) -> None:
+def _copy(src: str, dst: str, needed: set, heavy: bool = False, fresh_builds: bool = False,
+          root: Optional[str] = None) -> None:
+    root = root or src
     os.makedirs(dst, exist_ok=True)
     for entry in os.scandir(src):
         target = os.path.join(dst, entry.name)
         if entry.is_symlink():
-            os.symlink(os.readlink(entry.path), target)
+            link = os.readlink(entry.path)
+            if not os.path.isabs(link) and not _inside(os.path.join(src, link), root):
+                link = os.path.realpath(entry.path)       # it points out of the copy: keep it pointing there
+            os.symlink(link, target)
         elif entry.is_dir():
             if entry.name in SKIPPED:
                 continue
@@ -96,7 +102,7 @@ def _copy(src: str, dst: str, needed: set, heavy: bool = False, fresh_builds: bo
             elif _linked(entry, needed, heavy):
                 os.symlink(entry.path, target)
             else:
-                _copy(entry.path, target, needed, heavy or entry.name in LINKED, fresh_builds)
+                _copy(entry.path, target, needed, heavy or entry.name in LINKED, fresh_builds, root)
         else:
             shutil.copy2(entry.path, target)
 
@@ -135,10 +141,30 @@ class Copies:
             shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def mentions(command: Optional[str], root: str) -> bool:
-    """Whether a command names a path inside `root` absolutely: in a copy it
-    would still run the original files."""
+def _inside(path: str, root: str) -> bool:
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def bypasses(command: Optional[str], base: str, root: str) -> Optional[str]:
+    """The path in a command, run from `base`, that a copy of `root` would not
+    redirect: one naming a file under `root` absolutely (the copy would still
+    run the original), or a relative one climbing out of `root`. None if none."""
     if not command:
-        return False
-    forms = {root, os.path.realpath(root)}
-    return any(f in command for f in forms if f not in ("/", ""))
+        return None
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+    for token in tokens:
+        for part in {token, token.split("=", 1)[-1]}:
+            if not part or part.startswith("-"):
+                continue
+            if os.path.isabs(part):
+                if _inside(part, root):
+                    return part
+            elif os.sep in part or part.startswith("."):
+                resolved = os.path.normpath(os.path.join(base, part))
+                if os.path.exists(resolved) and not _inside(resolved, root):
+                    return part
+    return None

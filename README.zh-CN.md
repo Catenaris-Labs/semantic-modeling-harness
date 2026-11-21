@@ -14,6 +14,15 @@
 
 这个工具做的是中间那一步：拿同一批输入，分别交给语义模型和真实代码，比较两边的结果。不一致的输入会被列出来，每一条都是一个具体的反例。
 
+证明能不能落到代码上，取决于两个不同的问题：
+
+| | 比较的两方 | 靠什么保证 |
+|---|---|---|
+| 模型**正确**吗？ | 模型 和 预期行为（文档、标准） | 按文档写规则、逐个归类反例、证明定理 |
+| 模型**准确**吗？ | 模型 和 代码 | `smh check`，它的检查强度由 `smh mutate` 衡量 |
+
+`smh` 回答的是第二个问题；它的工作流程（agent skill）负责守住第一个：不允许在没有证据的情况下，为了消除不一致而让模型迁就代码。
+
 ## 为什么不绑定语言
 
 工具和被测代码之间只通过一种格式交流：每行一个 JSON。
@@ -81,7 +90,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 需要三样东西：
 
 1. **输入空间**（`domain.json`）：每个输入字段可能取哪些值，以及比较哪些输出字段。支持的类型有 `bool`、`enum`、`int`、`float`、`optional`、`list`、`string`、`map`、`record`、`union`，以及具名的递归类型（`ref`），详见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)。代码本来就不打算接受的组合，用前置条件排除（见下文）。
-2. **语义模型**：一条命令，按上面的格式读输入、写输出。可以是用 `Smh` 库构建的 Lean 语义模型（见下文），也可以先用别的语言写一个参照版本。如果正确答案不止一个，就换成或者再加上一个**判定器**，见下一节。
+2. **语义模型**：一条命令，按上面的格式读输入、写输出。可以是用 `Smh` 库构建的 Lean 语义模型（见下文），也可以先用别的语言写一个参照版本。如果正确答案不止一个，就换成或者再加上一个**判定器**，见下文“判定模式”一节。
 3. **实现**：一条或多条命令，同样的格式，内部调用真实代码。
 
 把它们写进一个配置文件：
@@ -98,48 +107,6 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 ```
 
 命令在配置文件所在的目录下执行。每次运行一个被测对象最多 600 秒，可以在配置里写 `"timeout"`，或者用 `--timeout` 修改。
-
-## 判定模式
-
-上面的做法叫计算模式：语义模型自己算出答案，工具比较两边是否相等。它要求每个输入只有一个正确答案。
-
-有些规约允许多个正确答案，比如“从空闲的 agent 里任选一个”，或者只说明答案必须满足什么条件，不说明怎么算。这时用判定模式：工具先跑实现，再把输入和实现给出的答案一起交给**判定器**，由判定器回答接受还是拒绝。
-
-```
-工具 → 判定器   {"id": 7, "input": {...}, "output": {...}}
-判定器 → 工具   {"id": 7, "verdict": "reject", "reason": "agent 0 is not free (free agents: [1])"}
-```
-
-配置里写 `judge`。`semantics` 和 `judge` 至少要有一个，也可以同时有：答案唯一的字段列进 `observe` 交给语义模型比较，其余的交给判定器检查。
-
-```json
-{
-  "domain": "domain.json",
-  "semantics": "python3 semantics.py",
-  "judge": "python3 judge.py",
-  "implementations": {"lowest-first": "python3 probe.py lowest"}
-}
-```
-
-`examples/dispatch` 里有两个实现，一个选编号最小的空闲 agent，一个选编号最大的。两个答案不同，但都合规，所以都通过检查；如果只用计算模式，其中一个会被误报。另一个写错的实现忘了排除预留的 agent，结果被判定器拒绝：
-
-```bash
-python3 -m smh check examples/dispatch/smh.buggy.json
-```
-
-```
-MISMATCH  ignores-reserved: 6 of 60 cases differ from the semantic model
-  ...
-REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
-  input          {"busy": [false, false], "reserved": 0}
-  implementation {"agent": 0, "queued": false}
-  reason         agent 0 is not free (free agents: [1])
-  ...
-```
-
-在 Lean 里，判定器通常就是对规约做 `decide`：`def judge (i : Input) (o : Output) : Bool := decide (Spec i o)`。`decide` 保证返回 true 当且仅当 `Spec i o` 成立，所以不需要另外证明执行版本和规约等价。
-
-判定模式只能发现违反规约的答案。规约写得松，有 bug 的答案也会被接受。
 
 ## 无界输入和收缩
 
@@ -224,21 +191,6 @@ MISMATCH  buggy: 707 of 1000 cases differ from the semantic model
 
 在 Lean 里，`Smh.servePrecondition` 用来提供前置条件，`Smh.firstForbidden` 用来找出状态机里第一个被禁止的步骤（见 `examples/ringbuffer/lean`，由 `smh.lean.json` 检查）。有效输入不到 10% 时，工具会建议改写输入空间。
 
-## 已知差异
-
-所有反例都归类之后，有些差异就是已知的了：文档里写明的分歧、已经报告但还没修的 bug。把那份报告保存下来，在之后的运行里用 `--baseline` 传入：输入相同、答案也相同的失败算作已知，不会让这次运行失败；其他的都算新的，包括输入已知、但答案变了的情况。
-
-```bash
-python3 -m smh check examples/gate/smh.buggy.json --report known.json     # 退出码 1：4 个不一致，已归类
-python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # 退出码 0
-```
-
-```
-ok        javascript-buggy: no new differences from the semantic model on all 126 cases (4 known differences from the baseline)
-```
-
-有了它，项目在已知 bug 还没修好时也能把 `smh check` 放进 CI；`smh mutate` 也能在有已知 bug 的实现上衡量检查强度：带上 `--baseline` 后，未修改的代码可以通过检查，只有新出现的失败才算杀死变异体。基线里记录、但这次没有出现的差异，工具会提示出来。
-
 ## Map 和树
 
 键不固定的对象用 `map`：`{"map": {"keys": {"enum": ["a", "b", "c"]}, "values": {"bool": true}, "maxLen": 2}}`。递归数据写成 `"types"` 里的具名类型，用 `ref` 引用：
@@ -279,6 +231,63 @@ MISMATCH  javascript-one-pass: 324 of 341 cases differ from the semantic model
 
 在 Lean 里，`Smh.F64` 能精确读写双精度数（Lean 自带的 `ToJson Float` 会把 0.30000000000000004 写成 0.3），只有零的符号除外，因为 Lean 的 JSON 数字表示不了 -0；方差模型在这些双精度数所代表的精确有理数上计算（`Smh.floatToRat`），最后只舍入一次，得到最近的双精度数（`Smh.ratToFloat`；已在 20,000 个用例上和 Python 的 `float(Fraction)` 对比过，包括恰好居中、次正规数和溢出的情况）。
 
+## 判定模式
+
+上面的做法叫计算模式：语义模型自己算出答案，工具比较两边是否相等。它要求每个输入只有一个正确答案。
+
+有些规约允许多个正确答案，比如“从空闲的 agent 里任选一个”，或者只说明答案必须满足什么条件，不说明怎么算。这时用判定模式：工具先跑实现，再把输入和实现给出的答案一起交给**判定器**，由判定器回答接受还是拒绝。
+
+```
+工具 → 判定器   {"id": 7, "input": {...}, "output": {...}}
+判定器 → 工具   {"id": 7, "verdict": "reject", "reason": "agent 0 is not free (free agents: [1])"}
+```
+
+配置里写 `judge`。`semantics` 和 `judge` 至少要有一个，也可以同时有：答案唯一的字段列进 `observe` 交给语义模型比较，其余的交给判定器检查。
+
+```json
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "judge": "python3 judge.py",
+  "implementations": {"lowest-first": "python3 probe.py lowest"}
+}
+```
+
+`examples/dispatch` 里有两个实现，一个选编号最小的空闲 agent，一个选编号最大的。两个答案不同，但都合规，所以都通过检查；如果只用计算模式，其中一个会被误报。另一个写错的实现忘了排除预留的 agent，结果被判定器拒绝：
+
+```bash
+python3 -m smh check examples/dispatch/smh.buggy.json
+```
+
+```
+MISMATCH  ignores-reserved: 6 of 60 cases differ from the semantic model
+  ...
+REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
+  input          {"busy": [false, false], "reserved": 0}
+  implementation {"agent": 0, "queued": false}
+  reason         agent 0 is not free (free agents: [1])
+  ...
+```
+
+在 Lean 里，判定器通常就是对规约做 `decide`：`def judge (i : Input) (o : Output) : Bool := decide (Spec i o)`。`decide` 保证返回 true 当且仅当 `Spec i o` 成立，所以不需要另外证明执行版本和规约等价。
+
+判定模式只能发现违反规约的答案。规约写得松，有 bug 的答案也会被接受。
+
+## 已知差异
+
+所有反例都归类之后，有些差异就是已知的了：文档里写明的分歧、已经报告但还没修的 bug。把那份报告保存下来，在之后的运行里用 `--baseline` 传入：输入相同、答案也相同的失败算作已知，不会让这次运行失败；其他的都算新的，包括输入已知、但答案变了的情况。
+
+```bash
+python3 -m smh check examples/gate/smh.buggy.json --report known.json     # 退出码 1：4 个不一致，已归类
+python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # 退出码 0
+```
+
+```
+ok        javascript-buggy: no new differences from the semantic model on all 126 cases (4 known differences from the baseline)
+```
+
+有了它，项目在已知 bug 还没修好时也能把 `smh check` 放进 CI；`smh mutate` 也能在有已知 bug 的实现上衡量检查强度：带上 `--baseline` 后，未修改的代码可以通过检查，只有新出现的失败才算杀死变异体。基线里记录、但这次没有出现的差异，工具会提示出来。
+
 ## Lean 语义模型
 
 `lean/` 是一个小的 Lean 库 `Smh`，把 Lean 定义按本工具的协议跑起来。你证明定理用的定义，就是实际执行的定义：
@@ -298,24 +307,11 @@ def main : IO Unit := Smh.serve semantics          -- 计算模式
 
 需要 Lean 4（版本见 `lean/lean-toolchain`）。在示例的 `lean/` 目录里运行 `lake build` 构建。
 
-## 让 agent 写语义模型
-
-`skills/semantic-modeling/` 是一个 agent skill（`SKILL.md` 和 `reference.md`），教 agent 用这个工具写语义模型：怎么划定被测单元、描述输入空间、写探针、用 Lean 写模型、追踪到源码，以及把每个反例归类为代码的 bug、模型的错误或者设置问题。它要求模型按预期行为来写，而不是照抄代码；也不允许为了消除不一致而随意修改模型。
-
-这个仓库本身也是一个 Claude Code 插件，同时也是它自己的插件市场。安装后会带上这个 skill，并把 `smh`（`bin/smh`，只需要 `python3`）放到 Claude 所用 shell 的 PATH 里：
-
-```
-/plugin marketplace add Lizn-zn/semantic-modeling-harness
-/plugin install semantic-modeling@semantic-modeling-harness
-```
-
-装好后 skill 的命令是 `/semantic-modeling:semantic-modeling`；用户要求给代码建模或写规约时，Claude 也会自动用它。仓库还是私有的期间，添加市场需要有这个仓库的 git 访问权限（SSH 密钥，或者 `gh auth login` 加 `gh auth setup-git`）。想不安装直接试用某个 checkout，可以用 `claude --plugin-dir <checkout>` 启动 Claude Code；也可以只链接 skill：`ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling`（这时用 `python3 -m smh` 或 `<checkout>/bin/smh` 运行 smh）。
-
 ## 检查有多强？
 
 检查通过，可能是代码真的对，也可能是检查根本发现不了错误：输入空间没覆盖到关键输入，`observe` 漏了会变的字段，或者判定器接受得太宽。`smh mutate` 的做法是改动实现，看检查能不能发现。未改动的实现必须先通过检查。
 
-**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用或赋值。注释、字符串和 C 的预处理行不会被改。用了 `--baseline` 时，如果一个变异体没有引入新的失败，却让已知差异消失了，会报为 `fixes-known`：它往往就是那个已知 bug 的修法。变异体会同时跑好几个，每个在自己的一份项目副本里（`--jobs N`）：一个链表库的 156 个变异体、8,239 个用例，耗时从 43 秒降到 11 秒。
+**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用、赋值、`raise` 或 `throw`。注释、字符串和 C 的预处理行不会被改。用了 `--baseline` 时，如果一个变异体没有引入新的失败，却让已知差异消失了，会报为 `fixes-known`：它往往就是那个已知 bug 的修法。变异体会同时跑好几个，每个在自己的一份项目副本里（`--jobs N`）：一个链表库的 156 个变异体、8,239 个用例，耗时从 43 秒降到 11 秒。
 
 **手写的 bug。** `--patch FILE.diff` 把一个 unified diff 当作一个变异体来应用，diff 前面的文字就是它的说明。语法层面的变异很少像真实的错误，所以 skill 会让 agent 针对这段代码写出它可能犯的错误（溢出、Unicode、顺序、写死的上限、状态保留过久），再看检查能不能抓住。
 
@@ -369,6 +365,19 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 ```
 
 只用到文件路径、行号和文本指纹，所以对任何语言都适用。如果只是在片段上方插入了几行，`check` 会报"移动"而不是"改动"，`pin` 会记下新的行号。文本有改动的片段，不加 `--force` 就不会重新记录，所以重新 pin 不会悄悄宣称语义模型已经重读过。
+
+## 让 agent 写语义模型
+
+`skills/semantic-modeling/` 是一个 agent skill（`SKILL.md` 和 `reference.md`），教 agent 用这个工具写语义模型：怎么划定被测单元、描述输入空间、写探针、用 Lean 写模型、追踪到源码，以及把每个反例归类为代码的 bug、模型的错误或者设置问题。它要求模型按预期行为来写，而不是照抄代码；也不允许为了消除不一致而随意修改模型。
+
+这个仓库本身也是一个 Claude Code 插件，同时也是它自己的插件市场。安装后会带上这个 skill，并把 `smh`（`bin/smh`，只需要 `python3`）放到 Claude 所用 shell 的 PATH 里：
+
+```
+/plugin marketplace add Lizn-zn/semantic-modeling-harness
+/plugin install semantic-modeling@semantic-modeling-harness
+```
+
+装好后 skill 的命令是 `/semantic-modeling:semantic-modeling`；用户要求给代码建模或写规约时，Claude 也会自动用它。仓库还是私有的期间，添加市场需要有这个仓库的 git 访问权限（SSH 密钥，或者 `gh auth login` 加 `gh auth setup-git`）。想不安装直接试用某个 checkout，可以用 `claude --plugin-dir <checkout>` 启动 Claude Code；也可以只链接 skill：`ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling`（这时用 `python3 -m smh` 或 `<checkout>/bin/smh` 运行 smh）。
 
 ## 范围
 

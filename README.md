@@ -14,6 +14,15 @@ Formal proofs about code usually start with semantic modeling: you write the cod
 
 This tool covers the step in between. It gives the same inputs to the semantic model and to the real code and compares the results. Every input where they disagree is listed, and each one is a concrete counterexample.
 
+Two separate questions decide whether the proofs carry over to the code:
+
+| | Compares | Settled by |
+|---|---|---|
+| Is the model **correct**? | the model with the intended behavior (docs, standards) | rules written from the docs, triage of every counterexample, theorems |
+| Is the model **accurate**? | the model with the code | `smh check`, whose strength `smh mutate` measures |
+
+`smh` answers the second, and its workflow (the agent skill) keeps the first honest: a mismatch is never fixed by bending the model to the code without evidence.
+
 ## Why it is not tied to a language
 
 The tool talks to everything it checks in a single format: one JSON object per line.
@@ -81,7 +90,7 @@ Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays sma
 You need three things:
 
 1. **An input domain** (`domain.json`): which values each input field can take, and which output fields to compare. Supported types are `bool`, `enum`, `int`, `float`, `optional`, `list`, `string`, `map`, `record`, `union` and named, recursive types (`ref`); see [docs/protocol.md](docs/protocol.md). Combinations the code is not meant to accept are excluded by a precondition (see below).
-2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be a Lean semantic model built with the `Smh` library (see below), or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see the next section).
+2. **A semantic model**: a command that reads inputs and writes outputs in the format above. It can be a Lean semantic model built with the `Smh` library (see below), or a reference version written in another language to start with. If an input has more than one correct answer, use a **judge** instead of it, or alongside it (see Judge mode below).
 3. **Implementations**: one or more commands in the same format that call the real code.
 
 Put them in a config file:
@@ -98,48 +107,6 @@ Put them in a config file:
 ```
 
 Commands run in the directory that contains the config file. Each subject run may take 600 seconds; set `"timeout"` in the config, or pass `--timeout`, to change it.
-
-## Judge mode
-
-What we have described so far is compute mode: the semantic model computes the answer, and the tool checks that both sides are equal. That requires each input to have exactly one correct answer.
-
-Some specifications allow several correct answers, such as "pick any free agent", or say only what an answer must satisfy, not how to compute it. For those, use judge mode: the tool runs the implementation first, then sends each input together with the implementation's answer to a **judge**, which accepts or rejects it.
-
-```
-harness → judge     {"id": 7, "input": {...}, "output": {...}}
-judge → harness     {"id": 7, "verdict": "reject", "reason": "agent 0 is not free (free agents: [1])"}
-```
-
-Add `judge` to the config. You need at least one of `semantics` and `judge`, and you can have both: list the fields with a single correct answer in `observe` for the semantic model to compare, and let the judge check the rest.
-
-```json
-{
-  "domain": "domain.json",
-  "semantics": "python3 semantics.py",
-  "judge": "python3 judge.py",
-  "implementations": {"lowest-first": "python3 probe.py lowest"}
-}
-```
-
-`examples/dispatch` has two implementations: one picks the lowest-numbered free agent, the other the highest. Their answers differ, but both follow the rules, so both pass. In compute mode alone, one of them would be reported as wrong. A third, buggy implementation forgets to exclude the reserved agent, and the judge rejects it:
-
-```bash
-python3 -m smh check examples/dispatch/smh.buggy.json
-```
-
-```
-MISMATCH  ignores-reserved: 6 of 60 cases differ from the semantic model
-  ...
-REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
-  input          {"busy": [false, false], "reserved": 0}
-  implementation {"agent": 0, "queued": false}
-  reason         agent 0 is not free (free agents: [1])
-  ...
-```
-
-In Lean, a judge is usually `decide` applied to the specification: `def judge (i : Input) (o : Output) : Bool := decide (Spec i o)`. `decide` guarantees that it returns true exactly when `Spec i o` holds, so there is no separate proof needed that the executable version matches the specification.
-
-Judge mode can only find answers that break the specification. If the specification is loose, a buggy answer can still be accepted.
 
 ## Unbounded inputs and shrinking
 
@@ -224,21 +191,6 @@ MISMATCH  buggy: 707 of 1000 cases differ from the semantic model
 
 In Lean, `Smh.servePrecondition` serves a precondition, and `Smh.firstForbidden` finds the first forbidden step of a state machine (`examples/ringbuffer/lean`, checked by `smh.lean.json`). If fewer than 10% of inputs are valid, smh suggests reshaping the domain instead.
 
-## Known differences
-
-Once every counterexample is classified, some differences are known: a documented divergence, a bug reported but not fixed yet. Save that report and pass it as `--baseline` to later runs: a failure with the same input and the same answers is counted as known and does not fail the run; anything else is new, including a known input whose answers changed.
-
-```bash
-python3 -m smh check examples/gate/smh.buggy.json --report known.json     # exit 1: 4 mismatches, classified
-python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # exit 0
-```
-
-```
-ok        javascript-buggy: no new differences from the semantic model on all 126 cases (4 known differences from the baseline)
-```
-
-This is what lets `smh check` run in a project's CI while known bugs are open, and lets `smh mutate` measure a check on an implementation that has them: with `--baseline`, the unchanged code passes, and a mutant counts as detected only by new failures. Differences in the baseline that no longer occur are noted.
-
 ## Maps and trees
 
 Objects with variable keys are `map`s: `{"map": {"keys": {"enum": ["a", "b", "c"]}, "values": {"bool": true}, "maxLen": 2}}`. Recursive data is a named type under `"types"`, referred to with `ref`:
@@ -279,6 +231,63 @@ The same check against Python 3.9.6's `statistics.pvariance` (`smh.stdlib.json -
 
 In Lean, `Smh.F64` reads and writes doubles exactly (Lean's own `ToJson Float` rounds 0.30000000000000004 to 0.3), except the sign of zero, which Lean's JSON numbers cannot hold; and the variance model computes on the exact rationals the doubles stand for (`Smh.floatToRat`), rounding once at the end to the nearest double (`Smh.ratToFloat`, checked against Python's `float(Fraction)` on 20,000 cases including ties, subnormals and overflow).
 
+## Judge mode
+
+What we have described so far is compute mode: the semantic model computes the answer, and the tool checks that both sides are equal. That requires each input to have exactly one correct answer.
+
+Some specifications allow several correct answers, such as "pick any free agent", or say only what an answer must satisfy, not how to compute it. For those, use judge mode: the tool runs the implementation first, then sends each input together with the implementation's answer to a **judge**, which accepts or rejects it.
+
+```
+harness → judge     {"id": 7, "input": {...}, "output": {...}}
+judge → harness     {"id": 7, "verdict": "reject", "reason": "agent 0 is not free (free agents: [1])"}
+```
+
+Add `judge` to the config. You need at least one of `semantics` and `judge`, and you can have both: list the fields with a single correct answer in `observe` for the semantic model to compare, and let the judge check the rest.
+
+```json
+{
+  "domain": "domain.json",
+  "semantics": "python3 semantics.py",
+  "judge": "python3 judge.py",
+  "implementations": {"lowest-first": "python3 probe.py lowest"}
+}
+```
+
+`examples/dispatch` has two implementations: one picks the lowest-numbered free agent, the other the highest. Their answers differ, but both follow the rules, so both pass. In compute mode alone, one of them would be reported as wrong. A third, buggy implementation forgets to exclude the reserved agent, and the judge rejects it:
+
+```bash
+python3 -m smh check examples/dispatch/smh.buggy.json
+```
+
+```
+MISMATCH  ignores-reserved: 6 of 60 cases differ from the semantic model
+  ...
+REJECTED  ignores-reserved: the judge rejects 11 of 60 answers
+  input          {"busy": [false, false], "reserved": 0}
+  implementation {"agent": 0, "queued": false}
+  reason         agent 0 is not free (free agents: [1])
+  ...
+```
+
+In Lean, a judge is usually `decide` applied to the specification: `def judge (i : Input) (o : Output) : Bool := decide (Spec i o)`. `decide` guarantees that it returns true exactly when `Spec i o` holds, so there is no separate proof needed that the executable version matches the specification.
+
+Judge mode can only find answers that break the specification. If the specification is loose, a buggy answer can still be accepted.
+
+## Known differences
+
+Once every counterexample is classified, some differences are known: a documented divergence, a bug reported but not fixed yet. Save that report and pass it as `--baseline` to later runs: a failure with the same input and the same answers is counted as known and does not fail the run; anything else is new, including a known input whose answers changed.
+
+```bash
+python3 -m smh check examples/gate/smh.buggy.json --report known.json     # exit 1: 4 mismatches, classified
+python3 -m smh check examples/gate/smh.buggy.json --baseline known.json   # exit 0
+```
+
+```
+ok        javascript-buggy: no new differences from the semantic model on all 126 cases (4 known differences from the baseline)
+```
+
+This is what lets `smh check` run in a project's CI while known bugs are open, and lets `smh mutate` measure a check on an implementation that has them: with `--baseline`, the unchanged code passes, and a mutant counts as detected only by new failures. Differences in the baseline that no longer occur are noted.
+
 ## Lean semantic models
 
 `lean/` is a small Lean library, `Smh`, that serves Lean definitions in the harness protocol. The definitions you prove theorems about are the ones that run:
@@ -298,24 +307,11 @@ For judge mode, write a decidable specification and serve it with `Smh.serveSpec
 
 Requires Lean 4 (the version is in `lean/lean-toolchain`). Build with `lake build` in the example's `lean/` folder.
 
-## Writing semantic models with an agent
-
-`skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, and triage each counterexample as a bug in the code, in the model, or in the setup. It insists that the model is written from the intended behavior rather than copied from the code, and that the model is never changed just to make a mismatch go away.
-
-The repository is also a Claude Code plugin, and its own marketplace. Installing it brings the skill and puts `smh` (`bin/smh`, which needs only `python3`) on the PATH of Claude's shell:
-
-```
-/plugin marketplace add Lizn-zn/semantic-modeling-harness
-/plugin install semantic-modeling@semantic-modeling-harness
-```
-
-The skill is then `/semantic-modeling:semantic-modeling`, and Claude also uses it on its own when asked to model or specify code. While the repository is private, adding the marketplace needs git access to it (an SSH key, or `gh auth login` and `gh auth setup-git`). To try a checkout without installing it, start Claude Code with `claude --plugin-dir <checkout>`, or link only the skill: `ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling` (then run smh as `python3 -m smh` or `<checkout>/bin/smh`).
-
 ## How strong is a check?
 
 A check that passes may mean the code is right, or that the check could not have noticed it being wrong: the domain never reaches the input that matters, `observe` leaves out the field that changes, or the judge accepts too much. `smh mutate` measures this by changing the implementation and seeing whether the check notices. The check must pass on the unchanged implementation first.
 
-**Generated mutants.** `--source FILE[:START-END]` makes small changes one at a time: `<` to `<=`, `and` to `or`, `true` to `false`, a constant plus one, a negation dropped, a call or assignment deleted. Comments, strings and C preprocessor lines are left alone. With `--baseline`, a mutant that adds no new failure but makes known ones disappear is reported as `fixes-known`: it often is the fix for a known bug. Mutants are tried several at a time, each in its own copy of the project (`--jobs N`); 156 mutants of a linked-list library over 8,239 cases take 11 seconds instead of 43.
+**Generated mutants.** `--source FILE[:START-END]` makes small changes one at a time: `<` to `<=`, `and` to `or`, `true` to `false`, a constant plus one, a negation dropped, a call, assignment, `raise` or `throw` deleted. Comments, strings and C preprocessor lines are left alone. With `--baseline`, a mutant that adds no new failure but makes known ones disappear is reported as `fixes-known`: it often is the fix for a known bug. Mutants are tried several at a time, each in its own copy of the project (`--jobs N`); 156 mutants of a linked-list library over 8,239 cases take 11 seconds instead of 43.
 
 **Hand-written bugs.** `--patch FILE.diff` applies a unified diff as one mutant; text before the diff is its description. Syntactic mutants rarely look like real mistakes, so the skill has the agent write the bugs this code could plausibly contain (overflow, Unicode, ordering, a hard-coded limit, state kept too long) and checks that the check catches them.
 
@@ -369,6 +365,19 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # lat
 ```
 
 Only file paths, line numbers and text hashes are used, so this works for any language. When lines are inserted above a span, `check` reports it as moved, not changed, and `pin` records the new lines. A span whose text changed is not re-pinned unless `--force` is given, so pinning never silently claims the model was re-read.
+
+## Writing semantic models with an agent
+
+`skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, and triage each counterexample as a bug in the code, in the model, or in the setup. It insists that the model is written from the intended behavior rather than copied from the code, and that the model is never changed just to make a mismatch go away.
+
+The repository is also a Claude Code plugin, and its own marketplace. Installing it brings the skill and puts `smh` (`bin/smh`, which needs only `python3`) on the PATH of Claude's shell:
+
+```
+/plugin marketplace add Lizn-zn/semantic-modeling-harness
+/plugin install semantic-modeling@semantic-modeling-harness
+```
+
+The skill is then `/semantic-modeling:semantic-modeling`, and Claude also uses it on its own when asked to model or specify code. While the repository is private, adding the marketplace needs git access to it (an SSH key, or `gh auth login` and `gh auth setup-git`). To try a checkout without installing it, start Claude Code with `claude --plugin-dir <checkout>`, or link only the skill: `ln -s "$PWD/skills/semantic-modeling" ~/.claude/skills/semantic-modeling` (then run smh as `python3 -m smh` or `<checkout>/bin/smh`).
 
 ## Scope
 
