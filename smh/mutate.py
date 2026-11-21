@@ -37,6 +37,7 @@ diffs), such as the realistic mistakes an agent can write for this code.
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import re
 import shutil
@@ -224,12 +225,15 @@ def parse_source(spec: str) -> Tuple[str, Optional[Tuple[int, int]]]:
 def _not_an_operator(ext: str, name: str, text: str, s: int, e: int) -> bool:
     """Matches that are syntax rather than an operator, in languages with
     generics and macros: `Vec<u8>` and `Array<number>` (comparisons are
-    written with spaces around them, as rustfmt and prettier do), and Rust
-    macro calls such as `println!(`."""
+    written with spaces around them, as rustfmt and prettier do), Rust
+    macro calls such as `println!(`, and TypeScript non-null assertions."""
     if ext in _RS | _TS and name in ("< to <=", "> to >="):
         return not (s > 0 and text[s - 1].isspace() and e < len(text) and text[e].isspace())
     if ext in _RS and name == "! dropped":
         return s > 0 and (text[s - 1].isalnum() or text[s - 1] == "_")
+    if ext in _TS and name == "! dropped":
+        # A non-null assertion (`agent!.session`, `f()!`), which only types read.
+        return s > 0 and (text[s - 1].isalnum() or text[s - 1] in "_$)]")
     return False
 
 
@@ -414,14 +418,34 @@ _C = {".c"}
 _CXX = {".cc", ".cpp", ".cxx"}
 _RS = {".rs"}
 
-# Checks TypeScript syntax with Node's own type stripper (Node 22.13+), then
-# the remaining JavaScript with `node --check`.
-_TS_CHECK = r"""
+# JavaScript from a TypeScript file: Node's own type stripper (Node 22.13+),
+# or, for syntax it cannot strip (enums, parameter properties), the
+# project's own `typescript` package, when it can be found from the file.
+_TS_TO_JS = r"""
+function toJs(file, src) {
+  try { return require("node:module").stripTypeScriptTypes(src); }
+  catch (e) {
+    if (e.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") throw e;
+    let ts;
+    try { ts = require(require.resolve("typescript", { paths: [require("path").dirname(file)] })); }
+    catch { throw e; }
+    const out = ts.transpileModule(src, { fileName: file, reportDiagnostics: true,
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } });
+    if (out.diagnostics && out.diagnostics.length) {
+      throw new SyntaxError(ts.flattenDiagnosticMessageText(out.diagnostics[0].messageText, " "));
+    }
+    return out.outputText;
+  }
+}
+"""
+# Checks TypeScript syntax by turning it into JavaScript, then checks that
+# with `node --check`.
+_TS_CHECK = _TS_TO_JS + r"""
 const fs = require("fs"), os = require("os"), path = require("path"), cp = require("child_process");
 const file = process.argv[1];
 let js;
 try {
-  js = require("node:module").stripTypeScriptTypes(fs.readFileSync(file, "utf8"));
+  js = toJs(file, fs.readFileSync(file, "utf8"));
 } catch (e) { console.error(String(e.message).split("\n")[0]); process.exit(1); }
 const out = path.join(os.tmpdir(), `smh-ts-${process.pid}${file.endsWith(".cts") ? ".cjs" : ".mjs"}`);
 fs.writeFileSync(out, js);
@@ -461,13 +485,17 @@ def syntax_error(path: str, text: str) -> Optional[str]:
     return None
 
 
-# Compiles a JavaScript or TypeScript file (types stripped) as a script, or
-# as an ES module when it has import/export, without running it.
-_JS_BYTECODE = r"""
-const vm = require("vm"), fs = require("fs");
+# Prints the JavaScript of a TypeScript file.
+_TS_PRINT = _TS_TO_JS + r"""
 const file = process.argv[1];
-let src = fs.readFileSync(file, "utf8");
-if (/\.[mc]?ts$/.test(file)) src = require("node:module").stripTypeScriptTypes(src);
+process.stdout.write(toJs(file, require("fs").readFileSync(file, "utf8")));
+"""
+# Compiles JavaScript read from stdin as a script, or as an ES module when it
+# has import/export, without running it. Nothing else is loaded: with
+# --no-lazy --print-bytecode, every function compiled is printed.
+_JS_BYTECODE = r"""
+const vm = require("vm");
+const src = require("fs").readFileSync(0, "utf8");
 try { new vm.Script(src, { filename: "x.js" }); }
 catch (e) {
   if (!(e instanceof SyntaxError)) throw e;
@@ -475,7 +503,11 @@ catch (e) {
 }
 """
 _ADDRESS = re.compile(r"0x[0-9a-f]+")
-_SOURCE_POSITION = re.compile(r"^\s*\d+\s+[SE]>\s*")
+# Comments (dropped), then string, template, keyword and number literals.
+_JS_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
+                       r"|\b(?:true|false|null|undefined)\b|(?<![\w$.])(?:0[xXoObB][\da-fA-F_]+|\d[\d_]*(?:\.\d*)?"
+                       r"(?:[eE][+-]?\d+)?)n?(?![\w$])|(?<![\w$)\]])\.\d+", re.S)
+_SOURCE_POSITION = re.compile(r"^\s*\d+\s+[SEse]>\s*")   # S/E: statement/expression; lower case too
 
 
 def compiled_form(path: str, text: str) -> Optional[bytes]:
@@ -503,12 +535,24 @@ def compiled_form(path: str, text: str) -> Optional[bytes]:
         # V8 bytecode of every function, compiled eagerly without running the
         # file. The dump also holds Node's own functions, which compile the
         # same way every run; addresses and source positions are dropped.
+        if ext in _TS:
+            js = subprocess.run(["node", "--no-warnings", "-e", _TS_PRINT, path], capture_output=True, text=True)
+            if js.returncode != 0:
+                return None
+            source = js.stdout
+        else:
+            with open(path, encoding="utf-8", newline="") as f:
+                source = f.read()
         proc = subprocess.run(["node", "--no-warnings", "--experimental-vm-modules", "--no-lazy",
-                               "--print-bytecode", "-e", _JS_BYTECODE, path], capture_output=True, text=True)
+                               "--print-bytecode", "-e", _JS_BYTECODE], input=source, capture_output=True, text=True)
         if proc.returncode != 0:
             return None
         lines = (_SOURCE_POSITION.sub("", _ADDRESS.sub("", line)).strip() for line in proc.stdout.splitlines())
-        return "\n".join(lines).encode("utf-8")
+        # The dump shows constant object and array literals only as
+        # `<ObjectBoilerplateDescription[2]>`, not their values: compare the
+        # literals of the JavaScript (types already removed) as well.
+        literals = [m.group() for m in _JS_TOKEN.finditer(source) if not m.group().startswith("/")]
+        return ("\n".join(lines) + "\n" + json.dumps(literals)).encode("utf-8")
     if ext in _RS and shutil.which("rustc"):
         # A file that compiles on its own as a library (no `crate::` paths or
         # dependencies); other Rust files get no equivalence check. One codegen
@@ -573,6 +617,23 @@ def reach_probe(path: str, original: str, line: int) -> Optional[str]:
     return "\n".join(lines[:line - 1] + [indent + stmt] + lines[line - 1:])
 
 
+def _statement_start(lines: List[str], line: int) -> Optional[int]:
+    """The line opening the expression that line `line` continues: the
+    nearest earlier line indented less (`const x = {`, `return f(`), or None."""
+    def indent(text: str) -> int:
+        return len(text) - len(text.lstrip())
+    if not 1 <= line <= len(lines):
+        return None
+    own = indent(lines[line - 1])
+    for k in range(line - 1, 0, -1):
+        text = lines[k - 1]
+        if not text.strip():
+            continue
+        if indent(text) < own:
+            return None if text.lstrip().startswith(_CONTINUES) else k
+    return None
+
+
 def _inside_function(path: str, lines: List[str], line: int) -> bool:
     """Is line `line` inside a function body (so it runs per call, not at load time)?
 
@@ -625,6 +686,48 @@ class Outcome(NamedTuple):
     detail: str
     example: Optional[object]  # an input that shows it, when known
     shrunk: bool = False       # the example was shrunk
+
+
+# Languages whose files are read when the check runs (no build step), where a
+# copy of the project may still load the original: a link, or a loader with
+# its own idea of paths, leading back to it.
+_INTERPRETED = {".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}
+
+
+def unredirected(paths: List[str], copy: "Worker", local: "Worker") -> Optional[str]:
+    """A file to mutate whose changes the check run in a copy does not see,
+    or None. A crash is appended to the file in the copy; if the check there
+    does not notice but notices the same crash in the original, the copy
+    still runs the original. (A file the check never loads is fine.)"""
+    for p in paths:
+        stmt = _CRASH.get(os.path.splitext(p)[1].lower())
+        if stmt is None or os.path.splitext(p)[1].lower() not in _INTERPRETED:
+            continue
+        with open(p, encoding="utf-8", newline="") as f:
+            original = f.read()
+        probe = original + ("" if original.endswith("\n") else "\n") + stmt + "\n"
+        if _sees(copy.path(p), original, probe, copy):
+            continue
+        guard = SourceGuard(p)
+        with guard:
+            if _sees(p, original, probe, local):
+                return p
+    return None
+
+
+def _sees(path: str, original: str, probe: str, worker: "Worker") -> bool:
+    """Does the check notice `probe` written over `path`? (True when it cannot tell.)"""
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(probe)
+        if worker.build is not None and worker.build() is not None:
+            return True
+        return worker.check(False, False).status != "survived"
+    finally:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(original)
+        if worker.build is not None:
+            worker.build()
 
 
 class Worker(NamedTuple):
@@ -826,10 +929,21 @@ def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
         else:
             why = "no place inside this line's block to insert a crash"
         return {"reached": None, "detail": f"unknown: {why}"}
+    syntax_checked = checkable is None or os.path.abspath(cand.path) in checkable
+    where = "this line"
     try:
         guard.write(probe)
-        if (checkable is None or os.path.abspath(cand.path) in checkable) and syntax_error(guard.path, probe):
-            return {"reached": None, "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
+        if syntax_checked and syntax_error(guard.path, probe):
+            # Inside a multi-line expression (an object literal, a long
+            # condition): crash just before the statement holding it instead.
+            start = _statement_start(guard.original.split("\n"), cand.line)
+            probe = reach_probe(cand.path, guard.original, start) if start else None
+            if probe is not None:
+                guard.write(probe)
+            if probe is None or syntax_error(guard.path, probe):
+                return {"reached": None,
+                        "detail": "unknown: a crash cannot be inserted at this line (e.g. a declaration)"}
+            where = f"the statement starting at line {start}"
         failed = build() if build is not None else None
         if failed is not None:
             return {"reached": None, "detail": f"unknown: the code does not build with a crash inserted here ({failed})"}
@@ -837,8 +951,8 @@ def _reach(cand: Candidate, guards: Dict[str, "SourceGuard"],
     finally:
         guard.write(guard.original)
     if outcome.status == "survived":
-        return {"reached": False, "detail": "no case runs this line"}
-    reach: Dict[str, object] = {"reached": True, "detail": "some case runs this line"}
+        return {"reached": False, "detail": f"no case runs {where}"}
+    reach: Dict[str, object] = {"reached": True, "detail": f"some case runs {where}"}
     if outcome.example is not None:
         reach["example"] = outcome.example
     return reach

@@ -522,15 +522,23 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         if sys.stderr.isatty():
             print(f"\r  mutant {k + 1}/{n}", end="", file=sys.stderr, flush=True)
 
+    local = make_worker(st.base, lambda p: p)
     if workers_n == 1:
-        local = make_worker(st.base, lambda p: p)
         results = mutate_mod.run(candidates, local.check, local.build, progress)
     else:
-        with workspace_mod.Copies(root, workers_n, [p for c in candidates for p in c.texts],
-                                  fresh_builds=bool(args.build)) as copies:
+        files = sorted({p for c in candidates for p in c.texts})
+        with workspace_mod.Copies(root, workers_n, files, fresh_builds=bool(args.build)) as copies:
             workers = [make_worker(copies.path(i, st.base), lambda p, i=i: copies.path(i, p))
                        for i in range(workers_n)]
-            results = mutate_mod.run(candidates, workers[0].check, workers[0].build, progress, workers)
+            stray = mutate_mod.unredirected(files, workers[0], local)
+            if stray is None:
+                results = mutate_mod.run(candidates, workers[0].check, workers[0].build, progress, workers)
+        if stray is not None:
+            print(f"note: trying mutants one at a time: in a copy of {root}, the check still runs the original "
+                  f"{os.path.relpath(stray)} (a link or a loader leads back to it)", file=sys.stderr)
+            workers_n = 1
+            runner.set_jobs(jobs)
+            results = mutate_mod.run(candidates, local.check, local.build, progress)
     if sys.stderr.isatty():
         print("\r" + " " * 30 + "\r", end="", file=sys.stderr)
 
@@ -584,8 +592,8 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         for r in group:
             print(f'  {r["path"]}:{r["line"]}:{r["column"]}  {r["label"]}')
             reach = r["reach"]
-            if reach["reached"] is None and reach.get("detail"):
-                print(f'    reach {reach["detail"]}')
+            if reach.get("detail") and (reach["reached"] is None or "statement" in str(reach["detail"])):
+                print(f'    reach {reach["detail"]}')     # unknown, or judged by the enclosing statement
             if "example" in reach:
                 print(f'    e.g. {_json(reach["example"])}')
             before, after = str(r["before"]).strip(), str(r["after"]).strip()

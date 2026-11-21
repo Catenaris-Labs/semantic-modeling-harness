@@ -35,6 +35,31 @@ class WorkspaceTest(unittest.TestCase):
             with open(os.path.join(root, "src/mod.py"), encoding="utf-8") as f:
                 self.assertEqual(f.read(), "src/mod.py")                                 # originals untouched
 
+    def test_workspace_packages_in_node_modules_lead_into_the_copy(self):
+        # npm, yarn and pnpm link workspace packages from node_modules with
+        # relative links; in a copy they must reach the copied package.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(os.path.realpath(tmp), "proj")
+            for rel in ("smh.json", "packages/core/src/mod.ts", "packages/app/index.ts",
+                        "node_modules/dep/index.js", "node_modules/.bin/.keep", "node_modules/.modules.yaml"):
+                path = os.path.join(root, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(rel)
+            os.makedirs(os.path.join(root, "node_modules", "@ws"))
+            os.symlink("../../packages/core", os.path.join(root, "node_modules", "@ws", "core"))
+            os.makedirs(os.path.join(root, "packages", "app", "node_modules", "@ws"))
+            os.symlink("../../../core", os.path.join(root, "packages", "app", "node_modules", "@ws", "core"))
+            keep = [os.path.join(root, "packages/core/src/mod.ts")]
+            with workspace.Copies(root, 1, keep) as copies:
+                one = os.path.realpath(copies.dirs[0])
+                copied_core = os.path.join(one, "packages", "core")
+                for link in ("node_modules/@ws/core", "packages/app/node_modules/@ws/core"):
+                    self.assertEqual(os.path.realpath(os.path.join(one, link)), copied_core, link)
+                self.assertTrue(os.path.islink(os.path.join(one, "node_modules", "dep")))
+                self.assertTrue(os.path.islink(os.path.join(one, "node_modules", ".bin")))
+                self.assertFalse(os.path.islink(os.path.join(one, "node_modules", ".modules.yaml")))
+
     def test_paths_a_copy_would_not_redirect(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = os.path.realpath(tmp)

@@ -9,14 +9,23 @@ Most of a copy is real files: an interpreter resolves symlinks to find a
 script's directory (Python's sys.path[0], Node's module resolution), so a
 probe reached through a link would import the original code. Directories that
 are large and never mutated (dependencies, build output, version control) are
-linked instead, unless they hold a file to mutate.
+linked instead, unless they hold a file to mutate. A `node_modules` directory
+is rebuilt one level deep instead: workspace packages (npm, yarn, pnpm) are
+relative links into the project, and must lead into the copy, not back to the
+original.
+
+Even so, a copy may not redirect everything (a loader with its own idea of
+paths), so `smh mutate` first checks that a crash written into a copy is seen.
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import shlex
 import shutil
+import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, List, Optional
 
 # Linked rather than copied, unless they hold a file to mutate.
@@ -28,9 +37,12 @@ LINKED = {".git", ".hg", ".svn", "node_modules", ".lake", ".venv", "venv", "env"
 BUILD_OUTPUT = {"target", "build", "dist"}
 # Left out: caches that would otherwise be shared between copies.
 SKIPPED = {"__pycache__"}
+# Rebuilt one level deep (and two for @scope directories), so that the
+# relative links of workspace packages lead into the copy.
+NODE_MODULES = "node_modules"
 # A copy larger than this is not worth making for each worker.
-MAX_FILES = 20_000
-MAX_BYTES = 500 * 1024 * 1024
+MAX_FILES = 100_000
+MAX_BYTES = 1024 * 1024 * 1024
 
 
 class TooLarge(Exception):
@@ -76,7 +88,7 @@ def _walk(src: str, needed: set, heavy: bool = False):
         if entry.is_symlink():
             continue
         if entry.is_dir():
-            if entry.name in SKIPPED or _linked(entry, needed, heavy):
+            if entry.name in SKIPPED or _linked(entry, needed, heavy) or entry.name == NODE_MODULES:
                 continue
             yield from _walk(entry.path, needed, heavy or entry.name in LINKED)
         elif entry.is_file():
@@ -90,21 +102,68 @@ def _copy(src: str, dst: str, needed: set, heavy: bool = False, fresh_builds: bo
     for entry in os.scandir(src):
         target = os.path.join(dst, entry.name)
         if entry.is_symlink():
-            link = os.readlink(entry.path)
-            if not os.path.isabs(link) and not _inside(os.path.join(src, link), root):
-                link = os.path.realpath(entry.path)       # it points out of the copy: keep it pointing there
-            os.symlink(link, target)
+            _relink(entry, src, target, root)
         elif entry.is_dir():
             if entry.name in SKIPPED:
                 continue
             if fresh_builds and not heavy and entry.name in BUILD_OUTPUT and entry.path not in needed:
                 os.makedirs(target)
+            elif entry.name == NODE_MODULES and not heavy and entry.path not in needed:
+                _copy_shallow(entry.path, target, root, depth=1)
             elif _linked(entry, needed, heavy):
                 os.symlink(entry.path, target)
             else:
                 _copy(entry.path, target, needed, heavy or entry.name in LINKED, fresh_builds, root)
         else:
-            shutil.copy2(entry.path, target)
+            _copy_file(entry.path, target)
+
+
+def _relink(entry: os.DirEntry, src: str, target: str, root: str) -> None:
+    """Copy a symlink: a relative one leading inside `root` keeps leading
+    inside the copy; one leading out of it keeps leading to the same place."""
+    link = os.readlink(entry.path)
+    if not os.path.isabs(link) and not _inside(os.path.join(src, link), root):
+        link = os.path.realpath(entry.path)
+    os.symlink(link, target)
+
+
+def _copy_shallow(src: str, dst: str, root: str, depth: int) -> None:
+    """A node_modules directory: its links copied (workspace packages lead
+    into the copy), its files copied, its directories linked, except @scope
+    directories, which are treated the same way one level further down."""
+    os.makedirs(dst)
+    for entry in os.scandir(src):
+        target = os.path.join(dst, entry.name)
+        if entry.is_symlink():
+            _relink(entry, src, target, root)
+        elif entry.is_dir():
+            if depth > 0 and entry.name.startswith("@"):
+                _copy_shallow(entry.path, target, root, depth - 1)
+            else:
+                os.symlink(entry.path, target)
+        else:
+            _copy_file(entry.path, target)
+
+
+def _clonefile():
+    """macOS clonefile(2): a copy-on-write copy that costs no disk space."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        fn = ctypes.CDLL(None, use_errno=True).clonefile
+    except (OSError, AttributeError):
+        return None
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    return fn
+
+
+_CLONE = _clonefile()
+
+
+def _copy_file(src: str, dst: str) -> None:
+    if _CLONE is not None and _CLONE(os.fsencode(src), os.fsencode(dst), 0) == 0:
+        return
+    shutil.copy2(src, dst)
 
 
 class Copies:
@@ -122,11 +181,12 @@ class Copies:
     def __enter__(self) -> "Copies":
         self.dir = tempfile.mkdtemp(prefix="smh-mutate-")
         needed = _ancestors(self.root, self.keep)
+        self.dirs = [os.path.join(self.dir, str(i), os.path.basename(self.root) or "root") for i in range(self.count)]
         try:
-            for i in range(self.count):
-                d = os.path.join(self.dir, str(i), os.path.basename(self.root) or "root")
-                _copy(self.root, d, needed, fresh_builds=self.fresh_builds)
-                self.dirs.append(d)
+            # Mostly waiting on the file system, so threads make it faster.
+            with ThreadPoolExecutor(max_workers=min(self.count, 8)) as pool:
+                for _ in pool.map(lambda d: _copy(self.root, d, needed, fresh_builds=self.fresh_builds), self.dirs):
+                    pass
         except BaseException:
             shutil.rmtree(self.dir, ignore_errors=True)
             raise

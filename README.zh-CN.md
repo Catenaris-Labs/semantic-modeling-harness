@@ -311,7 +311,7 @@ def main : IO Unit := Smh.serve semantics          -- 计算模式
 
 检查通过，可能是代码真的对，也可能是检查根本发现不了错误：输入空间没覆盖到关键输入，`observe` 漏了会变的字段，或者判定器接受得太宽。`smh mutate` 的做法是改动实现，看检查能不能发现。未改动的实现必须先通过检查。
 
-**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用、赋值、`raise` 或 `throw`。注释、字符串和 C 的预处理行不会被改。用了 `--baseline` 时，如果一个变异体没有引入新的失败，却让已知差异消失了，会报为 `fixes-known`：它往往就是那个已知 bug 的修法。变异体会同时跑好几个，每个在自己的一份项目副本里（`--jobs N`）：一个链表库的 156 个变异体、8,239 个用例，耗时从 43 秒降到 11 秒。
+**自动生成的变异体。** `--source FILE[:START-END]` 逐个做小改动：`<` 改成 `<=`、`and` 改成 `or`、`true` 改成 `false`、常数加 1、去掉取反、删掉一个调用、赋值、`raise` 或 `throw`。注释、字符串和 C 的预处理行不会被改。用了 `--baseline` 时，如果一个变异体没有引入新的失败，却让已知差异消失了，会报为 `fixes-known`：它往往就是那个已知 bug 的修法。变异体会同时跑好几个，每个在自己的一份项目副本里（`--jobs N`）：一个链表库的 156 个变异体、8,239 个用例，耗时从 43 秒降到 11 秒。使用副本之前，smh 会先确认写进副本的改动真的会被运行（工作区链接或加载器可能仍然指回原文件）；如果不会，就改为逐个运行变异体。
 
 **手写的 bug。** `--patch FILE.diff` 把一个 unified diff 当作一个变异体来应用，diff 前面的文字就是它的说明。语法层面的变异很少像真实的错误，所以 skill 会让 agent 针对这段代码写出它可能犯的错误（溢出、Unicode、顺序、写死的上限、状态保留过久），再看检查能不能抓住。
 
@@ -341,8 +341,8 @@ mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
 | killed | 检查报告了不一致或拒绝 | 算发现 |
 | crashed、timeout | 被测对象在它上面崩溃或卡住 | 算发现 |
 | survived | 检查照样通过 | 算漏掉 |
-| invalid | 无法解析或构建（Python 直接编译，JavaScript 用 `node --check`，TypeScript 用 Node 的去类型功能，C 用 `cc -fsyntax-only`；Rust 和其他语言用 `--build CMD`） | 不计入 |
-| equivalent | 编译结果和原来完全相同（Python 或 V8 字节码，C 或 Rust 的 `-O2` 汇编），不可能改变行为。字节码只会抹掉编译器本来就丢弃的东西，比如 `return` 之后的代码；多余的边界判断仍要由人或 agent 说明理由 | 不计入 |
+| invalid | 无法解析或构建（Python 直接编译，JavaScript 用 `node --check`，TypeScript 用 Node 的去类型功能或项目自己的 `typescript` 包，C 用 `cc -fsyntax-only`；Rust 和其他语言用 `--build CMD`） | 不计入 |
+| equivalent | 编译结果和原来完全相同（Python 或 V8 字节码，C 或 Rust 的 `-O2` 汇编），不可能改变行为。字节码只会抹掉编译器本来就丢弃的东西，比如 `return` 之后的代码，或者只改了 TypeScript 类型；多余的边界判断仍要由人或 agent 说明理由 | 不计入 |
 
 **为什么存活。** 对每个存活的变异体，`smh mutate` 会在它所在的行插入一句崩溃语句，再跑一次检查。检查仍然通过，说明没有任何用例执行到这一行，问题在输入空间。检查失败，说明有用例执行到了这一行，但没有一个用例让变化显现出来：可能输入空间仍缺少合适的取值，`observe` 漏了字段，判定器太宽，或者它是编译器看不出来的等价变异体。C 版关卡里 `i <= guard_count` 存活，诊断是“执行到了”：它多读了数组后面的一个元素，碰巧是 `false`，而比较输出看不到内存错误。
 

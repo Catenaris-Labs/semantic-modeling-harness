@@ -280,6 +280,28 @@ class MutateTest(unittest.TestCase):
         self.assertIn("which a copy of", result.stderr)
         self.assertRestored()
 
+    def test_copies_that_still_run_the_original_are_noticed(self):
+        # The command names only a relative file, but that file runs the
+        # original by its absolute path: a copy would test unmutated code.
+        with open(os.path.join(self.gate, "run.py"), "w", encoding="utf-8") as f:
+            f.write(f"import runpy\nrunpy.run_path({self.source!r}, run_name='__main__')\n")
+        with open(os.path.join(self.gate, "smh.json"), encoding="utf-8") as f:
+            config = json.load(f)
+        config["implementations"]["python"] = "python3 run.py"
+        with open(os.path.join(self.gate, "smh.json"), "w", encoding="utf-8") as f:
+            json.dump(config, f)
+        reports = []
+        for jobs in ("1", "4"):
+            report = os.path.join(self.tmp, f"m{jobs}.json")
+            result = self.mutate("--jobs", jobs, "--report", report)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(report, encoding="utf-8") as f:
+                reports.append([(m["line"], m["label"], m["status"]) for m in json.load(f)["mutants"]])
+        self.assertIn("the check still runs the original", result.stderr)
+        self.assertEqual(reports[0], reports[1])
+        self.assertTrue(any(status == "killed" for _, _, status in reports[1]))
+        self.assertRestored()
+
     def test_subjects_do_not_write_bytecode(self):
         # Same-size mutants written within a second would otherwise share a
         # stale .pyc; smh turns bytecode writing off for its subjects.
@@ -413,11 +435,14 @@ class LanguageTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_javascript_and_typescript_equivalence_compares_bytecode(self):
         from smh.mutate import compiled_form
-        js = "function f(x) {\n  return x + 1\n  x = x * 2\n}\nmodule.exports = { f }\n"
+        js = ("function f(x) {\n  return x + 1\n  x = x * x\n}\n"
+              "function g(x) {\n  return { ok: true, n: [x, 2] }\n}\nmodule.exports = { f, g }\n")
         variants = {
             "same": js.replace("x + 1", "x  +  1"),             # spacing only
-            "dead": js.replace("  x = x * 2\n", "  ;\n"),       # a statement after return
+            "dead": js.replace("  x = x * x\n", "  ;\n"),       # a statement after return
             "other": js.replace("x + 1", "x - 1"),
+            "literal": js.replace("ok: true", "ok: false"),     # held in a constant the dump does not show
+            "element": js.replace("[x, 2]", "[x, 3]"),
         }
         ts = "export function f(x: number): number {\n  return x < 3 ? 1 : 2\n}\n"
         with tempfile.TemporaryDirectory() as tmp:
@@ -431,10 +456,91 @@ class LanguageTest(unittest.TestCase):
             self.assertEqual(form("b.js", variants["same"]), base)
             self.assertEqual(form("c.js", variants["dead"]), base)
             self.assertNotEqual(form("d.js", variants["other"]), base)
+            self.assertNotEqual(form("e.js", variants["literal"]), base)
+            self.assertNotEqual(form("f.js", variants["element"]), base)
             ts_base = form("a.ts", ts)                           # an ES module, types stripped
             self.assertIsNotNone(ts_base)
             self.assertEqual(form("b.ts", ts.replace(": number", ":  number")), ts_base)
             self.assertNotEqual(form("c.ts", ts.replace("x < 3", "x <= 3")), ts_base)
+
+    def test_typescript_non_null_assertions_are_not_negations(self):
+        from smh.mutate import mutants
+        ts = "export function f(a?: { b: number }[]): boolean {\n  return !a![0]!.b\n}\n"
+        dropped = [(m.line, m.column) for m in mutants("x.ts", ts) if m.operator == "! dropped"]
+        self.assertEqual(dropped, [(2, 10)])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_typescript_type_only_changes_are_equivalent(self):
+        # `true` to `false` in a type shifts the positions of all later code.
+        from smh.mutate import compiled_form
+        ts = ("type R = { ok: true }\nexport function f(x: number): R | number {\n"
+              "  return x < 3 ? { ok: true } : x.toString().length\n}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            def form(name, text):
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                return compiled_form(path, text)
+            base = form("a.ts", ts)
+            self.assertIsNotNone(base)
+            self.assertEqual(form("b.ts", ts.replace("{ ok: true }\n", "{ ok: false }\n", 1)), base)
+            self.assertNotEqual(form("c.ts", ts.replace("? { ok: true }", "? { ok: false }")), base)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_typescript_node_cannot_strip_uses_the_projects_compiler(self):
+        # Parameter properties need a real compiler; a stand-in `typescript`
+        # package next to the file shows that it is found and used.
+        from smh.mutate import compiled_form, syntax_error
+        src = ("export class A {\n  constructor(private readonly x: number) {}\n"
+               "  get(): number { return this.x + 1 }\n}\n")
+        fake = (
+            "exports.ScriptTarget = { ESNext: 99 }; exports.ModuleKind = { ESNext: 99 };\n"
+            "exports.flattenDiagnosticMessageText = m => String(m);\n"
+            "exports.transpileModule = src => src.includes('@@')\n"
+            "  ? { diagnostics: [{ messageText: 'stand-in error' }], outputText: '' }\n"
+            "  : { diagnostics: [], outputText: src.replace('private readonly x: number) {}', 'x) { this.x = x }')\n"
+            "      .replace('get(): number', 'get()') };\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = os.path.join(tmp, "bare", "a.ts")
+            proj = os.path.join(tmp, "proj", "src", "a.ts")
+            ts_dir = os.path.join(tmp, "proj", "node_modules", "typescript")
+            for path, text in ((bare, src), (proj, src), (os.path.join(ts_dir, "index.js"), fake)):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            self.assertIn("parameter property", syntax_error(bare, src) or "")
+            self.assertIsNone(compiled_form(bare, src))
+            self.assertIsNone(syntax_error(proj, src))
+            base = compiled_form(proj, src)
+            self.assertIsNotNone(base)
+            for text, same in ((src.replace("this.x + 1", "this.x  +  1"), True),
+                               (src.replace("this.x + 1", "this.x - 1"), False)):
+                with open(proj, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(compiled_form(proj, text) == base, same)
+            with open(proj, "w", encoding="utf-8") as f:
+                f.write(src + "// @@\n")
+            self.assertEqual(syntax_error(proj, src + "// @@\n"), "stand-in error")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_reach_inside_an_expression_crashes_before_its_statement(self):
+        from smh import mutate
+        src = "function f(a) {\n  const o = {\n    k: a !== undefined ? 1 : 2,\n  }\n  return o\n}\nmodule.exports = { f }\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.js")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(src)
+            cand = mutate.Candidate("!== to ===", path, 3, 10, "    k: a !== undefined ? 1 : 2,",
+                                    "    k: a === undefined ? 1 : 2,", {path: src})
+
+            def check(locate, shrink):
+                with open(path, encoding="utf-8") as f:
+                    crashed = "process.exit(97)" in f.read()
+                return mutate.Outcome("crashed" if crashed else "survived", "", None)
+            with mutate.SourceGuard(path) as guard:
+                reach = mutate._reach(cand, {path: guard}, check, None, checkable={path})
+        self.assertTrue(reach["reached"])
+        self.assertEqual(reach["detail"], "some case runs the statement starting at line 2")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_reach_works_in_files_the_syntax_check_cannot_read(self):

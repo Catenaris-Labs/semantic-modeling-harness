@@ -205,12 +205,16 @@ score is detected / (detected + survived).
   for a known bug: read it.
 - `invalid`: does not parse or build. Python is compiled in process,
   JavaScript checked with `node --check`, TypeScript with Node's type
-  stripper (skipped for a file it rejects unchanged, such as one with enums),
+  stripper, or the project's own `typescript` package for syntax Node cannot
+  strip (enums, parameter properties); a file neither can read unchanged is
+  not checked,
   C/C++ with `cc -fsyntax-only`; Rust and other languages need `--build CMD`,
   whose first `error` line is the detail.
 - `equivalent`: the compiler produces the same code (Python bytecode, V8
-  bytecode for JavaScript and TypeScript, optimized assembly for C and Rust;
-  for Rust only when the file compiles on its own). Bytecode only drops what
+  bytecode for JavaScript and TypeScript plus their literal values, which the
+  bytecode dump leaves out; optimized assembly for C and Rust;
+  for Rust only when the file compiles on its own). A change only to
+  TypeScript types is equivalent. Bytecode only drops what
   the compiler discards (spacing, code after a `return`); optimized assembly
   also catches some real equivalents. A redundant guard (`< 0` vs `<= 0`
   where 0 gives the same result anyway) compiles differently everywhere:
@@ -224,7 +228,9 @@ score is detected / (detected + survived).
 `{ extern crate std; std::process::exit(97); }`, ...), rebuilds with
 `--build`, and reruns the check. `reached: false`: no case runs the line.
 `reached: true`: some case does (with an example), but none shows the
-change. `reached: null`: unknown, and the detail says why: the line runs when
+change. A line inside a multi-line expression (an object literal, a long
+condition), where no statement can go, is judged by the statement holding it
+("the statement starting at line N"). `reached: null`: unknown, and the detail says why: the line runs when
 the module loads (module or class level, a definition), or no crash can be
 inserted or built there, or the language has no crash statement in smh. `smh mutate` prints survivors
 grouped by these diagnoses.
@@ -237,13 +243,20 @@ are shrunk, the smallest result kept); `--no-shrink` turns this off,
 **Running.** Mutants are tried several at a time (`--jobs N`). Each worker
 gets a copy of the smallest directory holding the config and the mutated
 files, so the originals are never changed by a worker. Version control,
-`node_modules`, `.lake`, virtualenvs and build output are linked rather than
-copied, unless a mutated file is inside them; with `--build`, each copy
+`.lake`, virtualenvs and build output are linked rather than
+copied, unless a mutated file is inside them; `node_modules` is rebuilt one
+level deep, so that workspace packages (npm, yarn, pnpm links into the
+project) lead into the copy; with `--build`, each copy
 builds into its own empty `target/`, `build/` or `dist/` (the first build in
 each compiles the dependencies). Commands must reach the implementation by
 paths relative to the config, inside that directory: an absolute path, or one
 leading out of it, makes smh try mutants one at a time, in place, as does a
-copy over 20,000 files or 500 MB (smh says why). In place, files are restored
+copy over 100,000 files or 1 GB (on macOS files are cloned, at no disk cost).
+Before using the copies, smh appends a crash to each Python, JavaScript or
+TypeScript file to mutate, in one copy: if the check there does not notice
+but notices it in the original, something (a link, a loader's own paths)
+still leads to the original, and mutants are tried one at a time too. smh
+says why in each case. In place, files are restored
 after each mutant, a leftover `FILE.smh-mutate-backup` means an interrupted
 run, and the restored code is rebuilt at the end. Each subject run of a
 mutant may take 10x the unmutated check (at least 5 s), times the number of
