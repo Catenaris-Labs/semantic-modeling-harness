@@ -3,8 +3,8 @@
   "displayName": "Semantic modeling harness",
   "description": "Write a semantic model (preferably in Lean) of real code and check with smh that the code agrees with it: differential checks, judges, preconditions, shrinking, mutation testing and source tracing.",
   "author": {"name": "Zenan Li"},
-  "homepage": "https://github.com/Lizn-zn/semantic-modeling-harness",
-  "repository": "https://github.com/Lizn-zn/semantic-modeling-harness",
+  "homepage": "https://github.com/VeriInfra-Lab/semantic-modeling-harness",
+  "repository": "https://github.com/VeriInfra-Lab/semantic-modeling-harness",
   "license": "MIT",
   "keywords": ["semantic model", "lean", "differential testing", "mutation testing", "specification"]
 }

@@ -382,7 +382,7 @@ An entry finds its definitions by name: those listed in `"model": ["runs"]`, or 
 The repository is also a Claude Code plugin, and its own marketplace. Installing it brings the skill and puts `smh` (`bin/smh`, which needs only `python3`) on the PATH of Claude's shell:
 
 ```
-/plugin marketplace add Lizn-zn/semantic-modeling-harness
+/plugin marketplace add VeriInfra-Lab/semantic-modeling-harness
 /plugin install semantic-modeling@semantic-modeling-harness
 ```
 
