@@ -160,3 +160,34 @@ end M
         self.assertEqual(names(named), ["decision"])
         self.assertEqual(missing["source"]["status"], "missing")
         self.assertEqual(missing["decls"], [])
+
+    def test_rules_file(self):
+        from smh import view
+        rules_md = ("# Rules\n\n## Rules\n\n**R1　Default.** next() allows. [SUB 831]\n\n"
+                    "**R4　Ask.** Only `allowed-once` proceeds:\n  - R4a　no service: unavailable.\n"
+                    "  - R4b　no agent: unavailable.\n\n**R5　Guards.** first denial wins.\n\n"
+                    "  - a note that belongs to R5\n\nA closing paragraph.\n\n"
+                    "- **A1 One-shot.** Only this call's answer counts.\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "RULES.md")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(rules_md)
+            found = view.rule_texts(path)
+            self.assertEqual(list(found), ["R1", "R4", "R4a", "R4b", "R5", "A1"])
+            self.assertEqual(found["R4a"]["text"], "R4a　no service: unavailable.")
+            self.assertIn("a note that belongs to R5", found["R5"]["text"])
+            self.assertNotIn("closing", found["R5"]["text"])
+            self.assertTrue(found["A1"]["text"].startswith("**A1 One-shot.**"))
+            self.assertEqual(view._expand(["R4", "R1"], found), ["R4", "R4a", "R4b", "R1"])
+
+            # In a view: rules named by the entry, then those its Lean declaration cites.
+            os.makedirs(os.path.join(tmp, "lean"))
+            with open(os.path.join(tmp, "lean", "M.lean"), "w", encoding="utf-8") as f:
+                f.write(self.LEAN)
+            with open(os.path.join(tmp, "code.ts"), "w", encoding="utf-8") as f:
+                f.write("a\nb\nc\n")
+            trace = os.path.join(tmp, "trace.json")
+            with open(trace, "w", encoding="utf-8") as f:
+                json.dump([{"semantics": "decision (A1)", "source": {"path": "code.ts", "lines": [1, 2]}}], f)
+            data = view.build(trace, tmp, [os.path.join(tmp, "lean")], path)
+        self.assertEqual(data["entries"][0]["ruleTexts"], ["A1", "R1", "R4b"])     # R1, R4b: cited in comments

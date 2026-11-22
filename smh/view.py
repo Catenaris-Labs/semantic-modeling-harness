@@ -10,6 +10,11 @@ the names in its `semantics` text that are declared in the model files; failing
 that, by the rule identifiers in that text (`R4`, `V9`, `R1-R4`), in the
 declarations whose text mentions them. Lines that mention those rules are
 marked.
+
+With a rules file (`RULES.md` next to the trace file, or `--rules`), each
+entry also shows the text of the rules it names and of those its Lean
+declarations mention (`-- R4a` in a comment), so a reviewer reads the
+documented rule, the code and the model together.
 """
 from __future__ import annotations
 
@@ -74,6 +79,48 @@ def declarations(path: str) -> List[Dict[str, Any]]:
     return out
 
 
+# A rule in a rules file: a line opening with its identifier, bold or not,
+# in a list item or not: `**R1　Default allow.** ...`, `- **A1 ...**`, `  - R4a　...`.
+_RULE_START = re.compile(r"^(\s*)(?:[-*+]\s+)?(?:\*\*)?([A-Z]\d+[a-z]?)(?=[\s.:：　*])")
+
+
+def rule_texts(path: str) -> Dict[str, Dict[str, Any]]:
+    """Each rule in a Markdown rules file: its text (to the next rule, heading
+    or unindented paragraph) and first line."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    out: Dict[str, Dict[str, Any]] = {}
+    i = 0
+    while i < len(lines):
+        m = _RULE_START.match(lines[i])
+        if not m or m.group(2) in out:
+            i += 1
+            continue
+        indent = len(m.group(1))
+        j = i + 1
+        while j < len(lines):
+            line = lines[j]
+            if _RULE_START.match(line) or line.startswith("#"):
+                break
+            if not line.strip():
+                nxt = next((l for l in lines[j + 1:] if l.strip()), "")
+                if len(nxt) - len(nxt.lstrip()) <= indent:
+                    break
+            j += 1
+        text = "\n".join(l[indent:] if l[:indent].isspace() else l for l in lines[i:j]).strip()
+        out[m.group(2)] = {"text": re.sub(r"^[-*+]\s+", "", text), "line": i + 1}
+        i = j
+    return out
+
+
+def _expand(ids: List[str], known: Dict[str, Any]) -> List[str]:
+    """The known rules for `ids`, a rule followed by its parts (R4: R4, R4a, R4b)."""
+    out = []
+    for r in ids:
+        out.extend(k for k in known if k == r or (re.fullmatch(r"[a-z]", k[len(r):] or "-") and k.startswith(r)))
+    return list(dict.fromkeys(out))
+
+
 def rules(text: str) -> List[str]:
     """Rule identifiers in `text`, with ranges spelled out: "R1-R3, V9" -> R1, R2, R3, V9."""
     out: List[str] = []
@@ -107,9 +154,10 @@ def _status(root: str, source: Dict[str, Any]) -> Tuple[str, Optional[Tuple[int,
     return "changed", (start, end)
 
 
-def build(trace_file: str, root: str, model: List[str]) -> Dict[str, Any]:
-    """The page's data: entries with their source excerpt and declarations."""
+def build(trace_file: str, root: str, model: List[str], rules_file: Optional[str] = None) -> Dict[str, Any]:
+    """The page's data: entries with their source excerpt, declarations and rules."""
     entries = trace_mod.load(trace_file)
+    known = rule_texts(rules_file) if rules_file else {}
     decls = [d for f in _model_files(model) for d in declarations(f)]
     base = os.path.dirname(os.path.abspath(trace_file))
     for d in decls:
@@ -149,9 +197,11 @@ def build(trace_file: str, root: str, model: List[str]) -> Dict[str, Any]:
             short = name.split(".")[-1]
             about.extend(t for t in theorems if t not in found and short and
                          re.search(rf"(?<![\w.']){re.escape(short)}(?![\w'])", decls[t]["text"].split(":=")[0]))
+        cited = rules(label) + [r for k in found for r in rules(decls[k]["text"])]
         out.append({"semantics": label, "source": excerpt, "decls": found, "theorems": list(dict.fromkeys(about)),
-                    "rules": ids, "how": how if found else "none"})
+                    "rules": ids, "how": how if found else "none", "ruleTexts": _expand(cited, known)})
     return {"trace": os.path.relpath(os.path.abspath(trace_file)), "root": root, "entries": out,
+            "rules": known, "rulesFile": os.path.relpath(rules_file, base) if rules_file else None,
             "decls": decls}
 
 
@@ -216,6 +266,13 @@ pre { margin: 0; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace
 .ln.rule { background: var(--rule); }
 .k { color: var(--kw); } .s { color: var(--str); } .c { color: var(--com); font-style: italic; } .n { color: var(--num); }
 .note { color: var(--muted); font-size: 13px; padding: 8px 0; }
+.rules { margin-bottom: 14px; }
+.rule { padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: pre-wrap; }
+.rule:last-child { border-bottom: 0; }
+.rule .id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; margin-right: 6px; }
+.rule .at { float: right; color: var(--muted); font-size: 11px; margin-left: 8px; }
+.rule.named { box-shadow: inset 3px 0 var(--hl-edge); }
+.rule code { font-size: 12px; background: var(--sel); padding: 0 3px; border-radius: 3px; }
 .links { font-size: 12px; color: var(--muted); padding: 6px 10px; border-top: 1px solid var(--line); }
 .links a { color: inherit; margin-right: 8px; cursor: pointer; text-decoration: underline dotted; }
 details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 6px 0; }
@@ -289,6 +346,11 @@ function code(text, first, path, mark) {
     return '<span class="ln' + (cls ? " " + cls : "") + '" data-n="' + n + '"><i>' + n + "</i>" + paint(line, l, state) + "</span>";
   }).join("") + "</pre>";
 }
+function inline(text) {
+  // The little Markdown rules are written in: bold, code, links (shown as their text).
+  return esc(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+}
 function ruleRe(ids) {
   return ids.length ? new RegExp("\\b(" + ids.map(r => r.replace(/[^\w]/g, "")).join("|") + ")(?![0-9])") : null;
 }
@@ -318,7 +380,17 @@ function show(k) {
   } else left += '<p class="note">The file or the lines cannot be read under ' + esc(D.root) + ".</p>";
   document.getElementById("src").innerHTML = left;
 
-  let right = "<h2>Lean model</h2><div class='head'>" + esc(e.semantics) +
+  let right = "";
+  if (e.ruleTexts.length) {
+    const named = new Set(e.rules);
+    right += "<details class='rules' open><summary>Rules (" + e.ruleTexts.length + ") from " + esc(D.rulesFile) +
+      "</summary><div class='card'>" + e.ruleTexts.map(id => {
+        const r = D.rules[id], isNamed = [...named].some(n => id === n || id.startsWith(n) && /^[a-z]$/.test(id.slice(n.length)));
+        return '<div class="rule' + (isNamed ? " named" : "") + '"><span class="at">' + esc(D.rulesFile) + ":" + r.line +
+          "</span>" + inline(r.text) + "</div>";
+      }).join("") + "</div></details>";
+  }
+  right += "<h2>Lean model</h2><div class='head'>" + esc(e.semantics) +
     (e.rules.length ? ' <span class="badge" style="color:var(--muted)">' + esc(e.rules.join(" ")) + "</span>" : "") + "</div>";
   if (e.how === "rules") right += '<p class="note">No declaration has a name from this entry; shown are those that mention its rules.</p>';
   if (!e.decls.length) right += '<p class="note">No Lean declaration found for this entry. Name it in the trace entry: <code>"model": ["name"]</code>.</p>';

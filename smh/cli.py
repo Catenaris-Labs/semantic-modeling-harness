@@ -629,14 +629,19 @@ def cmd_trace(args: argparse.Namespace) -> int:
         if not model:
             beside = os.path.join(os.path.dirname(os.path.abspath(args.file)), "lean")
             model = [beside] if os.path.isdir(beside) else []
-        data = view_mod.build(args.file, args.root, model)
+        rules_file = args.rules
+        if rules_file is None:
+            beside = os.path.join(os.path.dirname(os.path.abspath(args.file)), "RULES.md")
+            rules_file = beside if os.path.isfile(beside) else None
+        data = view_mod.build(args.file, args.root, model, rules_file)
         out = args.out or os.path.splitext(args.file)[0] + ".html"
         with open(out, "w", encoding="utf-8") as f:
             f.write(view_mod.render(data))
         entries = data["entries"]
         unmatched = [e["semantics"] for e in entries if not e["decls"]]
         print(f"wrote {out}: {len(entries)} entries, {len(data['decls'])} Lean declarations "
-              f"from {', '.join(model) or 'no model files (give --model)'}")
+              f"from {', '.join(model) or 'no model files (give --model)'}, "
+              f"{len(data['rules'])} rules from {rules_file or 'no rules file (give --rules)'}")
         if unmatched:
             print(f"note: {len(unmatched)} entries have no Lean declaration (name them with \"model\": [...]): "
                   + "; ".join(unmatched[:5]) + (" ..." if len(unmatched) > 5 else ""))
@@ -773,6 +778,8 @@ def main(argv: List[str] = None) -> int:
                    help="pin: also re-pin spans whose text changed (after re-reading the model against them)")
     p.add_argument("--model", action="append", metavar="PATH",
                    help="view: Lean files or directories of the model (default: lean/ next to the trace file)")
+    p.add_argument("--rules", metavar="FILE",
+                   help="view: the Markdown file of numbered rules (default: RULES.md next to the trace file)")
     p.add_argument("--out", metavar="FILE", help="view: the HTML file to write (default: the trace file with .html)")
     p.set_defaults(func=cmd_trace)
 

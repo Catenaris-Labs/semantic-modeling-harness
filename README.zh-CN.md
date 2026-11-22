@@ -373,7 +373,7 @@ python3 -m smh trace check examples/gate/trace.json --root examples/gate   # 之
 python3 -m smh trace view examples/gate/trace.json --root examples/gate   # 生成 examples/gate/trace.html
 ```
 
-条目按名字找对应的定义：先看 `"model": ["runs"]` 里列出的名字，没有的话，就用 `semantics` 文字里出现、模型里又确实声明了的名字。都找不到时，用文字里的规则编号（`R4`、`R1-R3`）找提到这些编号的定义，并标出提到它们的那几行。Lean 文件默认取 trace 文件旁边的 `lean/` 目录，也可以用 `--model PATH` 指定。
+条目按名字找对应的定义：先看 `"model": ["runs"]` 里列出的名字，没有的话，就用 `semantics` 文字里出现、模型里又确实声明了的名字。都找不到时，用文字里的规则编号（`R4`、`R1-R3`）找提到这些编号的定义，并标出提到它们的那几行。Lean 文件默认取 trace 文件旁边的 `lean/` 目录，也可以用 `--model PATH` 指定。如果有编号的规则文件（默认是 trace 文件旁边的 `RULES.md`，也可以用 `--rules FILE` 指定），每个条目还会显示它提到的规则的原文，以及对应 Lean 定义在注释里引用的规则（如 `-- R4a`），这样文档里的规则、代码和模型可以放在一起读。
 
 ## 让 agent 写语义模型
 

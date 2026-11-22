@@ -373,7 +373,7 @@ To read the model against the code, `trace view` writes a single HTML page (no s
 python3 -m smh trace view examples/gate/trace.json --root examples/gate   # writes examples/gate/trace.html
 ```
 
-An entry finds its definitions by name: those listed in `"model": ["runs"]`, or else the names in its `semantics` text that the model declares. Failing that, rule identifiers in the text (`R4`, `R1-R3`) select the definitions that mention them, and those lines are marked. The Lean files are `lean/` next to the trace file, or `--model PATH`.
+An entry finds its definitions by name: those listed in `"model": ["runs"]`, or else the names in its `semantics` text that the model declares. Failing that, rule identifiers in the text (`R4`, `R1-R3`) select the definitions that mention them, and those lines are marked. The Lean files are `lean/` next to the trace file, or `--model PATH`. With a file of numbered rules (`RULES.md` next to the trace file, or `--rules FILE`), each entry also shows the text of the rules it names and of those its Lean definitions cite in comments (`-- R4a`), so the documented rule, the code and the model can be read together.
 
 ## Writing semantic models with an agent
 
