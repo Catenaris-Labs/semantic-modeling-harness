@@ -69,7 +69,9 @@ sources, and trace it like code. → G: Rules
 When the project has, or will have, more than one unit, the units share one
 model: read the shared model and run `smh model status` first, or create it
 with `smh model init`. This unit's identities, entities and events come from
-there; a concept a second unit needs moves there now. → G: Shared model
+there; a concept a second unit needs moves there now. Once the shared model
+has machines, check them against recorded runs of the real system (a config
+with `"cases"`, served by `Smh.serveMachine`). → G: Shared model
 
 ### 2. Describe the input domain (`domain.json`)
 Every input the behavior depends on is a field, including the answers of

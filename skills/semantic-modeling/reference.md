@@ -83,6 +83,17 @@ command may carry arguments (`"semantics": "lean/.lake/build/bin/my-model python
 Commands run in the config's directory and are split like a shell command
 line (no pipes or redirection).
 
+**Recorded cases** (a whole system, checked against the shared model):
+`"cases": "runs.jsonl"` in place of `"domain"`, a JSON Lines file with one
+recorded run per line, `{"name": "...", "input": {...}, "output": {...}}`
+(`"error"` in place of `"output"` for a run that failed as a whole; `name`
+optional, shown with each mismatch). The recorded outputs are one more
+implementation, named by `"recorded"` (default `recorded`); `implementations`
+becomes optional, and live ones run on the same recorded inputs.
+`observe`, `tolerance`, `signedZero` and `compareErrors` go at the top level
+of the config. No shrinking, no `precondition`, no mutating the recording;
+`--sample N` checks N of the runs; reports say `"mode": "recorded"`.
+
 ## Domain file
 
 | Key | Meaning |
@@ -536,6 +547,20 @@ root = "Main"
 
 Build with `lake build`; the executable is `.lake/build/bin/my-semantics`.
 
+A shared machine, served for recorded runs (`{"steps": [...]}` in, one
+observation per step out):
+
+```lean
+def approvals : Smh.Machine State Event where
+  init := ...
+  step s e := ...
+
+/-- What the system shows of `e`, arriving in state `s`. -/
+def observe (s : State) (e : Event) : Seen := ...
+
+def main : IO Unit := Smh.serveMachine approvals observe
+```
+
 ## Examples in the repository
 
 | Example | Shows |
@@ -787,6 +812,17 @@ across units can even be stated.
   projection of every reachable shared state), `r.trans` (compose unit → part
   → system). Prove properties that span units on the shared machine; prove
   per-unit properties on the unit's machine and carry them over.
+- **Check the shared machine against the running system.** Record real runs
+  (the project's test driver or logs write `runs.jsonl`: the events as
+  `input.steps`, what the system showed after each as `output.steps`) and
+  serve the machine with `Smh.serveMachine machine observe`
+  (`observe state event`: what is seen of the event in the state it arrived
+  in; the state after it is `machine.step state event`). Use a config with
+  `"cases"` (Config). Record IDs the system allocates as symbols the events
+  name, not as values the model must guess. A mismatch is triaged like any
+  other: the system (a bug), the shared model, or the recording. With the
+  units refining the machine, an agreeing run agrees with each unit's
+  projection too (`Refinement.run`).
 - **When the refinement does not go through**, one of the two models is
   wrong about the other: the unit sees an event the shared machine does not
   have, or the projection loses state the unit depends on. Fix the shared

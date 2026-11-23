@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import judge as judge_mod
 from .diff import diff
 from .domain import Domain
+from .recorded import RECORDED
 from .runner import DEFAULT_TIMEOUT, SubjectError, run_subject
 
 Failures = List[Dict[str, Any]]
@@ -24,8 +25,12 @@ def size_of(failure: Dict[str, Any]) -> Tuple[int, int]:
 
 class Checker:
     def __init__(self, domain: Domain, semantics_cmd: Optional[str], judge_cmd: Optional[str], cwd: str,
-                 timeout: float = DEFAULT_TIMEOUT, precondition: Optional[Any] = None):
+                 timeout: float = DEFAULT_TIMEOUT, precondition: Optional[Any] = None,
+                 recorded: Optional[Any] = None):
         self.domain = domain
+        # Recorded cases (smh.recorded.RecordedCases): their answers stand in
+        # for the implementation whose command is RECORDED.
+        self.recorded = recorded
         # Shrinking only proposes inputs this precondition accepts.
         self.precondition = precondition
         self.timeout = timeout
@@ -49,13 +54,19 @@ class Checker:
         """
         if semantics is None:
             semantics = self.run_semantics(cases, locate)
-        impl = run_subject(impl_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate)
+        if impl_cmd == RECORDED:
+            impl = {c["id"]: self.recorded.answers[c["id"]] for c in cases}
+        else:
+            impl = run_subject(impl_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate)
         mismatches = (diff(cases, semantics, impl, self.domain.observe, self.domain.tolerance,
                             self.domain.compare_errors)
                       if semantics is not None else [])
         rejected = (judge_mod.rejections(self.judge_cmd, cases, impl, cwd=self.cwd,
                                          timeout=self.timeout, locate=locate)
                     if self.judge_cmd is not None else [])
+        if self.recorded is not None:
+            for f in mismatches + rejected:
+                f["case"] = self.recorded.names[f["id"]]
         return mismatches, rejected
 
     def shrink(self, impl_cmd: str, failures: Failures, kind: str,

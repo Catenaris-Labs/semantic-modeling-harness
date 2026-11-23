@@ -19,25 +19,9 @@ is the shared one, read through an input and an output map.
 whose type is `Smh.Refinement ...` or `Smh.FnRefinement ...`), and with
 `--check` builds the unit and reports any of them that rest on `sorry`.
 -/
+import Smh.Machine
 
 namespace Smh
-
-/-- A state machine: where it starts and how one event moves it. -/
-structure Machine (State Event : Type) where
-  init : State
-  step : State → Event → State
-
-/-- The state after `events`, starting from `s`. -/
-def Machine.runFrom {σ ε : Type} (m : Machine σ ε) (s : σ) (events : List ε) : σ :=
-  events.foldl m.step s
-
-/-- The state after `events`, starting from `init`. -/
-def Machine.run {σ ε : Type} (m : Machine σ ε) (events : List ε) : σ :=
-  m.runFrom m.init events
-
-/-- The states a machine passes through can be reached by some event sequence. -/
-def Machine.Reachable {σ ε : Type} (m : Machine σ ε) (s : σ) : Prop :=
-  ∃ events, m.run events = s
 
 /-- `unit` is a view of `sys`: projecting the shared state after an event
 gives the unit's state after the projected event; an event the unit does not

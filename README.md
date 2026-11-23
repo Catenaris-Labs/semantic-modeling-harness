@@ -406,6 +406,21 @@ def refinement : Smh.Refinement Model.counters machine where
 From that proof the library gives the rest: replaying any shared event sequence and projecting equals the unit's replay of the projected events (`Refinement.run`), so a property the unit proves of its reachable states holds of every reachable shared state (`Refinement.invariant`), and refinements compose, unit to part to system (`Refinement.trans`). A unit that is a function uses `Smh.FnRefinement`: its function is a shared function read through an input and an output map.
 
 `status` lists each unit's refinements and the units that import shared types but refine nothing. With `--check` it builds each unit and asks Lean which axioms every refinement rests on, reporting `sorry` and anything beyond the standard three. It exits 0 when every unit imports the shared model, redefines none of its types and refines it (with `--check`, by proofs without `sorry`), 1 otherwise, and 2 when there are no units.
+### Checking the shared model against the running system
+
+The refinements tie the units to the shared model, and each unit's check ties its model to its code. What remains is the shared model itself: does the whole system behave as its machines say? A system run (a browser session, a host process) cannot be generated from a domain and replayed in a probe, but it can be recorded. A config can name a JSON Lines file of recorded runs in place of a domain:
+
+```json
+{"cases": "runs.jsonl", "observe": ["steps"], "semantics": "model/.lake/build/bin/model", "recorded": "host"}
+```
+
+```
+{"name": "stop during approval", "input": {"steps": ["submit", "ask", "stop"]}, "output": {"steps": [...]}}
+```
+
+smh sends each recorded input to the semantic model and compares the answer with what the system showed, as if the recording were one more implementation (named by `"recorded"`, default `recorded`): mismatches name the run and the first differing step, a judge reads the recorded answers, and a report of classified differences works as a baseline. `observe`, `tolerance`, `signedZero` and `compareErrors` go at the top of the config, since there is no domain file. Live implementations listed next to the recording run on the same recorded inputs, which turns real runs into inputs for a component's probe. Recorded inputs are not shrunk, and the recording cannot be mutated.
+
+On the Lean side, `Smh.serveMachine m observe` serves a shared machine: it replays each input's `steps` from the start state and answers what `observe` sees of each event in the state it arrived in. Writing the recordings (from logs, a test driver, a network capture) is the project's part; the format is the line above. Because each unit refines the shared machine, a recorded run that agrees with the shared machine also agrees, after projection, with every unit's model (`Refinement.run`).
 
 ## Writing semantic models with an agent
 
@@ -427,7 +442,7 @@ What smh is for, and what it deliberately is not:
 - **Users.** Agents first: the skill drives the work, and output and reports are made to be read and classified by an agent. People can read the README and run every command by hand.
 - **Code under test.** Any language can speak the protocol. Python, JavaScript, TypeScript, C and Rust get full support: probe templates, examples, and syntax and equivalence checks in mutation testing. Other languages use `--build` and hand-written bug patches.
 - **Semantic models.** Lean is the language for models: the `Smh` library is Lean-only, on Lean 4.36 with the core library (no Mathlib). A model in another language works with smh, but without a library or proofs.
-- **Behavior.** Functions, and state machines replayed from a fresh state. Time, randomness and outside services become inputs the probe fills in. Out of scope: concurrency and interleavings, performance, real I/O and networks, and memory safety (a C read past an array that happens to give the right value looks correct).
+- **Behavior.** Functions, state machines replayed from a fresh state, and recorded runs of the whole system replayed through the shared model. Time, randomness and outside services become inputs the probe fills in. Out of scope: concurrency and interleavings, performance, real I/O and networks, and memory safety (a C read past an array that happens to give the right value looks correct).
 - **Data.** Inputs and outputs are JSON values. Binary data travels as base64 or a list of byte values; objects shared between two places (aliasing) and cycles cannot be expressed.
 - **Size.** One function, class or module interface checked at a time; not whole services or systems. The units' models share one Lean library (`smh model`), so a project has one vocabulary rather than one per unit.
 - **Mutation testing.** Built-in mutants for Python, JavaScript, TypeScript, C and Rust (Rust with `--build "cargo build --release"`); other languages through hand-written patches and `--build`.
@@ -446,6 +461,7 @@ What smh is for, and what it deliberately is not:
 - An agent skill for writing semantic models (`skills/semantic-modeling/`), installable with smh as a Claude Code plugin.
 - Tracking source spans and detecting changes.
 - A shared model that the units' Lean models import and refine (`Smh.Refinement`), and a report of units not tied to it, with their proofs checked for `sorry` (`smh model`).
+- Recorded runs of the real system as cases (`"cases"`), checked against a shared Lean machine (`Smh.serveMachine`).
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
 - Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.
 - Doubles with boundary values and per-field tolerances; exact doubles in Lean (`Smh.F64`).

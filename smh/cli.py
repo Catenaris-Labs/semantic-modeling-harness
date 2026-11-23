@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import __version__, baseline as baseline_mod, model as model_mod, mutate as mutate_mod, runner, trace as trace_mod
 from . import view as view_mod
-from . import workspace as workspace_mod
+from . import recorded as recorded_mod, workspace as workspace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
 from .domain import Domain, DomainError
@@ -75,12 +75,14 @@ def _json(value: Any, **kw: Any) -> str:
 
 
 def _show(label: str, value: Any) -> None:
-    text = _visible(value) if isinstance(value, str) and label in ("", "reason", "differs at") else _json(value)
+    text = _visible(value) if isinstance(value, str) and label in ("", "reason", "differs at", "case") else _json(value)
     print(f"  {label:<15}{text}")
 
 
 def _show_failure(f: Dict[str, Any], fields: List[str], reported: bool = True) -> None:
     shown = f.get("shrunk", f)
+    if "case" in f:
+        _show("case", f["case"])
     _show("input", shown["input"])
     if "shrunk" in f:
         where = "the original is in the report" if reported else "--report keeps the original"
@@ -132,9 +134,32 @@ def _setup(args: argparse.Namespace) -> _Setup:
         if key in config and (not isinstance(config[key], str) or not config[key].strip()):
             raise ValueError(f'{args.config}: "{key}" must be a command, got {config[key]!r} '
                              f'(leave it out, or pass --{key} "" to check without it)')
-    if "domain" not in config and not args.domain:
-        raise ValueError(f'{args.config}: needs a "domain" (the domain file, relative to the config)')
+    recorded_file = config.get("cases")
+    if recorded_file is not None and (args.domain or "domain" in config):
+        raise ValueError(f'{args.config}: give either "domain" (generated cases) or "cases" (recorded cases), not both')
+    if recorded_file is None and "domain" not in config and not args.domain:
+        raise ValueError(f'{args.config}: needs a "domain" (the domain file, relative to the config), '
+                         'or "cases" (a file of recorded runs)')
     impls = config.get("implementations")
+    if recorded_file is not None:
+        # The recording is one more implementation; live ones are optional.
+        impls = dict(impls or {}) if isinstance(impls, dict) or impls is None else impls
+        if not isinstance(impls, dict):
+            raise ValueError(f'{args.config}: "implementations" must map names to commands')
+        recorded_name = config.get("recorded", recorded_mod.DEFAULT_NAME)
+        if not isinstance(recorded_name, str) or not recorded_name or recorded_name in impls:
+            raise ValueError(f'{args.config}: "recorded" names the recorded answers and must differ from the '
+                             f'implementations, got {recorded_name!r}')
+        impls[recorded_name] = recorded_mod.RECORDED
+        config["implementations"] = impls
+        if config.get("precondition") is not None:
+            raise ValueError(f'{args.config}: recorded cases are what happened, so a "precondition" does not apply '
+                             '(leave it out, or pass --precondition "")')
+    else:
+        stray = [k for k in ("recorded", *recorded_mod.COMPARE_KEYS) if k in config]
+        if stray:
+            raise ValueError(f'{args.config}: {", ".join(map(repr, stray))} belong in the domain file '
+                             '(at the top level of the config only with "cases")')
     if not isinstance(impls, dict) or not impls:
         raise ValueError(f'{args.config}: needs "implementations", an object mapping names to commands')
     for name, command in impls.items():
@@ -145,13 +170,23 @@ def _setup(args: argparse.Namespace) -> _Setup:
         hint = ' (the "model" key was renamed to "semantics")' if "model" in config else ""
         raise ValueError(f'{args.config}: needs a "semantics" command, a "judge" command, or both{hint}')
     base = os.path.dirname(os.path.abspath(args.config))
-    # --domain is relative to where smh runs; the config's "domain" to the config.
-    domain_path = os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"])
-    domain = Domain.load(domain_path)
+    recorded = None
+    if recorded_file is not None:
+        if not isinstance(recorded_file, str):
+            raise ValueError(f'{args.config}: "cases" must be a file name, got {recorded_file!r}')
+        domain_path = os.path.join(base, recorded_file)
+        recorded = recorded_mod.RecordedCases(
+            domain_path, {k: config[k] for k in recorded_mod.COMPARE_KEYS if k in config})
+        domain = recorded
+    else:
+        # --domain is relative to where smh runs; the config's "domain" to the config.
+        domain_path = os.path.abspath(args.domain) if args.domain else os.path.join(base, config["domain"])
+        domain = Domain.load(domain_path)
     if args.observe is not None:
         domain.observe = [f for f in args.observe.split(",") if f]
     if semantics_cmd is not None and not domain.observe:
-        raise ValueError('the semantic model is compared on the fields in the domain\'s "observe" list, '
+        where = 'the config\'s "observe" list' if recorded is not None else 'the domain\'s "observe" list'
+        raise ValueError(f'the semantic model is compared on the fields in {where}, '
                          'which is empty; list the fields, or use only a "judge"')
 
     timeout = args.timeout if args.timeout is not None else config.get("timeout", DEFAULT_TIMEOUT)
@@ -194,6 +229,9 @@ def _setup(args: argparse.Namespace) -> _Setup:
         if total == 0:
             raise ValueError("no cases were checked")
         valid = " valid" if pre is not None else ""
+        if recorded is not None:
+            return (f"all {total} recorded cases" if args.sample is None
+                    else f"{total} of {domain.size()} recorded cases")
         if not domain.finite:
             return f"{total} random{valid} cases (seed {args.seed})"
         if args.sample is not None:
@@ -203,7 +241,7 @@ def _setup(args: argparse.Namespace) -> _Setup:
     return _Setup(config=config, base=base, domain_path=domain_path, domain=domain,
                   semantics_cmd=semantics_cmd, judge_cmd=judge_cmd, pre_cmd=pre_cmd, pre_stats=pre_stats,
                   batches=case_batches, scope=scope, batch=batch, timeout=timeout,
-                  checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout, pre))
+                  recorded=recorded, checker=Checker(domain, semantics_cmd, judge_cmd, base, timeout, pre, recorded))
 
 
 def _build_error(proc: "subprocess.CompletedProcess[str]") -> str:
@@ -231,7 +269,9 @@ def _run_info(args: argparse.Namespace, st: _Setup, total: int) -> Dict[str, Any
         "smh": __version__,
         "config": os.path.abspath(args.config),
         "domain": st.domain_path,
-        "mode": "exhaustive" if args.sample is None else ("random" if not st.domain.finite else "sample"),
+        "mode": ("recorded" if st.recorded is not None and args.sample is None else
+                 "recorded sample" if st.recorded is not None else
+                 "exhaustive" if args.sample is None else ("random" if not st.domain.finite else "sample")),
         "cases": total,
         "batch": st.batch,
         "jobs": runner.current_jobs(),
@@ -267,7 +307,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"unknown implementation(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
     # Exhaustive runs already contain the smallest failing inputs; random ones need shrinking.
-    shrink = args.sample is not None and not args.no_shrink and not args.fail_fast
+    shrink = args.sample is not None and not args.no_shrink and not args.fail_fast and st.recorded is None
 
     # One batch at a time: the semantic model, then every implementation (and
     # the judge). Only failures are kept, never every answer.
@@ -378,6 +418,9 @@ def cmd_mutate(args: argparse.Namespace) -> int:
     if not args.source and not args.patch:
         raise ValueError("give the code to mutate with --source, or hand-written bugs with --patch")
     impl_cmd = impls[args.impl]
+    if impl_cmd == recorded_mod.RECORDED:
+        raise ValueError(f"{args.impl!r} is the recording: there is no code to mutate (choose a live "
+                         "implementation with --impl)")
     baseline = baseline_mod.load(args.baseline)
 
     if baseline is not None:
