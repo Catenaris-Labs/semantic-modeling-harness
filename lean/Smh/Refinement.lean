@@ -17,7 +17,7 @@ is the shared one, read through an input and an output map.
 
 `smh model status` lists, per unit, the refinements it declares (a definition
 whose type is `Smh.Refinement ...` or `Smh.FnRefinement ...`), and with
-`--check` builds the unit and reports any of them that rest on `sorry`.
+`--check` builds the unit and reports any of them whose proof is unfinished.
 -/
 import Smh.Machine
 
