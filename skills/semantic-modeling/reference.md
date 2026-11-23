@@ -44,6 +44,8 @@ Use the Lean version in `lean/lean-toolchain`.
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --source @LIST \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]`, plus the sampling, `--batch`, `--jobs`, `--timeout` and override options of `check` | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes; see G: Tracing. |
 | `smh trace view <trace.json> --root <dir> [--model PATH] [--rules FILE] [--out FILE]` | HTML page: each source span next to its Lean definitions; see G: Tracing. |
+| `smh model init [DIR] [--smh DIR] [--name LIB]` | Create the shared model's Lean package (default `model/`), depending on the nearby copy of `Smh` (else git); see G: Shared model. |
+| `smh model status [PROJECT] [--model DIR] [--min-units N] [--show K]` | Units not importing the shared model, redefined shared types, recurring types and fields; exit 0 / 1 / 2 (no units). |
 
 - Cases go to subjects in batches of 50,000 (`--batch N`); each batch starts
   each subject again, so memory stays bounded however large the domain.
@@ -731,11 +733,42 @@ The workflow in `SKILL.md` points here as "→ G: section".
   `omega`, `decide`, `rcases` and core `List`/`String` lemmas are there.
   Depend on a copy of it in your work directory (Install).
 - `sorry` is fine while drafting; list every one in the report.
+- With more than one unit, the unit's types come from the shared model
+  (G: Shared model).
 - Rebuild before every check and stop if `lake build` fails: smh runs
   whatever executable is there, and a stale one produces bogus mismatches.
 - A reference model in another language (when Lean is not set up yet) stays
   as plain as possible; later list it as an implementation in a config whose
   `semantics` is the Lean executable.
+
+## G: Shared model
+
+A project with more than one unit has one shared model: a Lean package
+(`smh model init`, default `model/`) that every unit's model imports. Without
+it each unit invents its own call, session and turn types and no property
+across units can even be stated.
+
+- **Before a new unit**, read the shared model and `smh model status`. Write
+  the unit's types in terms of the shared ones (`Model.CallId`, not
+  `callId : String`); add what only this unit needs in the unit.
+- **A concept a second unit needs moves into the shared model** (with its
+  doc comment and rule citations), and the first unit then imports it. Do it
+  when the second unit needs it, not later: by the tenth unit nobody merges
+  ten `Phase` types.
+- **Identities get their own types** (`structure CallId where value :
+  String`), so a call ID cannot stand where a session ID is meant. Derive
+  `DecidableEq, Repr, Lean.ToJson, Lean.FromJson` so units can serve them.
+- **Per-unit protocol types stay per unit**: the `Input`, `Output` and
+  `Trace` a unit's probe exchanges belong to that unit. `status` still lists
+  them under "same type name"; say so in the report rather than merging them.
+- A unit joins with a dependency in its lakefile (`status` prints the exact
+  lines with the relative path) and `import Model`; run `lake update model`
+  in the unit once, then rebuild it.
+- `status` exits 1 while any unit does not import the shared model or
+  redefines one of its types. A redefinition that is really a different
+  concept is renamed, not merged.
+- Changing a shared type changes every unit that uses it: rebuild them all
+  (a loop over the units' `lake build`) and rerun their checks.
 
 ## G: Tracing
 

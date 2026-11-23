@@ -1,4 +1,4 @@
-"""Command line: smh count | enumerate | check | trace."""
+"""Command line: smh count | enumerate | check | mutate | trace | model."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,8 @@ import time
 import unicodedata
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from . import __version__, baseline as baseline_mod, mutate as mutate_mod, runner, trace as trace_mod, view as view_mod
+from . import __version__, baseline as baseline_mod, model as model_mod, mutate as mutate_mod, runner, trace as trace_mod
+from . import view as view_mod
 from . import workspace as workspace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
@@ -679,6 +680,21 @@ def cmd_trace(args: argparse.Namespace) -> int:
     return 1 if changed else 0
 
 
+def cmd_model(args: argparse.Namespace) -> int:
+    if args.action == "init":
+        made = model_mod.init(args.dir or model_mod.DEFAULT_DIR, args.smh, args.name)
+        rel = os.path.relpath(made["dir"])
+        print(f"created {rel}/ ({', '.join(made['files'])}): package {made['package']}, library {made['lib']}")
+        print(f"  Smh library: {os.path.relpath(made['smh']) if made['smh'] else 'git dependency (no local copy found; give --smh DIR)'}")
+        print("  next: `smh model status` lists the units, the lines each one needs to import it, and the "
+              "types and fields to move into it")
+        return 0
+    data = model_mod.status(args.dir or ".", args.model, args.min_units)
+    lines, code = model_mod.report(data, args.show)
+    print("\n".join(lines))
+    return code
+
+
 def main(argv: List[str] = None) -> int:
     parser = argparse.ArgumentParser(prog="smh", description="Check that a semantic model and real code agree.")
     parser.add_argument("--version", action="version", version=__version__)
@@ -782,6 +798,20 @@ def main(argv: List[str] = None) -> int:
                    help="view: the Markdown file of numbered rules (default: RULES.md next to the trace file)")
     p.add_argument("--out", metavar="FILE", help="view: the HTML file to write (default: the trace file with .html)")
     p.set_defaults(func=cmd_trace)
+
+    p = sub.add_parser("model", help="create the shared Lean model the units import, or list units not tied to it")
+    p.add_argument("action", choices=["init", "status"])
+    p.add_argument("dir", nargs="?",
+                   help=f"init: where to create the shared model (default: {model_mod.DEFAULT_DIR}); "
+                        "status: the project to read (default: current directory)")
+    p.add_argument("--smh", metavar="DIR", help="init: your copy of the Smh library (default: found nearby, else git)")
+    p.add_argument("--name", help="init: the Lean library name (default: from the folder name)")
+    p.add_argument("--model", metavar="DIR",
+                   help=f"status: the shared model's package (default: {model_mod.DEFAULT_DIR}/ in the project)")
+    p.add_argument("--min-units", type=int, default=model_mod.MIN_UNITS,
+                   help=f"status: how many units make a field or type recurring (default {model_mod.MIN_UNITS})")
+    p.add_argument("--show", type=int, default=10, help="status: rows shown per section (default 10)")
+    p.set_defaults(func=cmd_model)
 
     args = parser.parse_args(argv)
     try:

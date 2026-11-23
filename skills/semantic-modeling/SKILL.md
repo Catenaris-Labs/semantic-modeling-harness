@@ -66,6 +66,11 @@ rules written from memory when docs are not available. Keep the rules in one
 file next to the model (`RULES.md`, or the model's doc comment) with their
 sources, and trace it like code. → G: Rules
 
+When the project has, or will have, more than one unit, the units share one
+model: read the shared model and run `smh model status` first, or create it
+with `smh model init`. This unit's identities, entities and events come from
+there; a concept a second unit needs moves there now. → G: Shared model
+
 ### 2. Describe the input domain (`domain.json`)
 Every input the behavior depends on is a field, including the answers of
 stubbed dependencies. Start small and finite, so the check is exhaustive; then
@@ -105,7 +110,8 @@ Prefer Lean: computable definitions served by the `Smh` library
 (it cannot carry the sign of zero). The definition you prove theorems about
 must be the one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
 integers. List any `sorry` in the report. A short reference model in another
-language is a stepping stone, later checked against the Lean one. → G: Lean models
+language is a stepping stone, later checked against the Lean one. Import the
+shared model rather than defining its types again. → G: Lean models
 
 ### 6. Trace the model to its sources
 Write `trace.json` (model definition → file and line span, or document and
@@ -160,6 +166,8 @@ A clean run proves little on its own: the domain may miss the inputs, or
 Lead with what the user most needs to know: "all agree" is not the headline if
 the implementations disagree with each other. Include:
 - the unit, and where the model and configs are;
+- with several units: what the unit takes from the shared model, what it
+  added there, and what `smh model status` still reports;
 - the rules, the theorems, and any `sorry`;
 - coverage: cases, mode, seed, observed fields, bounds, stubs;
 - every counterexample with its classification and evidence;

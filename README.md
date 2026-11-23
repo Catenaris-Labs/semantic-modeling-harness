@@ -81,6 +81,8 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 | `smh mutate <config> --source <file>[:lines]` | Measure how strong a check is: how many small changes to the code it catches. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
 | `smh trace view <file> --root <dir>` | Write an HTML page showing each traced source span next to the Lean definitions written from it. |
+| `smh model init [dir]` | Create the shared model: a Lean library every unit's model imports, so the units share one vocabulary. |
+| `smh model status [project]` | List units that do not import the shared model, types they redefine, and types and fields that recur across units. |
 
 Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays small however large the domain is: a 2-million-case check peaks at about 150 MB. Each batch starts each subject again, so a subject with a slow start (one that compiles code, say) benefits from larger batches. An exhaustive run over more than a million cases prints a note suggesting `--sample`. Runs of 500 cases or more are split among several copies of each subject running at once (`--jobs N`, by default the number of CPUs up to 8), so subjects must not share files or other state between runs.
 
@@ -375,6 +377,24 @@ python3 -m smh trace view examples/gate/trace.json --root examples/gate   # writ
 
 An entry finds its definitions by name: those listed in `"model": ["runs"]`, or else the names in its `semantics` text that the model declares. Failing that, rule identifiers in the text (`R4`, `R1-R3`) select the definitions that mention them, and those lines are marked. The Lean files are `lean/` next to the trace file, or `--model PATH`. With a file of numbered rules (`RULES.md` next to the trace file, or `--rules FILE`), each entry also shows the text of the rules it names and of those its Lean definitions cite in comments (`-- R4a`), so the documented rule, the code and the model can be read together.
 
+## One model for many units
+
+Each unit (a function, a module, a state machine) gets its own Lean package. Left at that, a project with many units ends up with as many models: every unit defines its own call, session and turn types, nothing ties one unit's model to another's, and no property that spans units can be stated. The shared model is one Lean library that every unit's model imports. Identities, entities, their states and the events that move them are defined there once; a unit adds only what is particular to it.
+
+```bash
+python3 -m smh model init                 # creates model/ (lakefile.toml, lean-toolchain, Model.lean)
+python3 -m smh model status               # reads every Lean package under the current directory
+```
+
+`init` depends the new library on your copy of the `Smh` library when it finds one nearby (else on the git repository). `status` reads the Lean packages without building them and reports:
+
+- units whose model does not import the shared model, with the dependency to add to each unit's lakefile (then `lake update model` in the unit);
+- types a unit defines that the shared model already has;
+- type names defined in several units, most alike first, with the members they have in common: one concept defined several times;
+- fields with the same name and type in three or more units (`callId : String`): an ID kept as a plain string is a candidate for its own shared type.
+
+It exits 0 when every unit imports the shared model and none redefines its types, 1 otherwise, and 2 when there are no units.
+
 ## Writing semantic models with an agent
 
 `skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, and triage each counterexample as a bug in the code, in the model, or in the setup. It insists that the model is written from the intended behavior rather than copied from the code, and that the model is never changed just to make a mismatch go away.
@@ -397,7 +417,7 @@ What smh is for, and what it deliberately is not:
 - **Semantic models.** Lean is the language for models: the `Smh` library is Lean-only, on Lean 4.36 with the core library (no Mathlib). A model in another language works with smh, but without a library or proofs.
 - **Behavior.** Functions, and state machines replayed from a fresh state. Time, randomness and outside services become inputs the probe fills in. Out of scope: concurrency and interleavings, performance, real I/O and networks, and memory safety (a C read past an array that happens to give the right value looks correct).
 - **Data.** Inputs and outputs are JSON values. Binary data travels as base64 or a list of byte values; objects shared between two places (aliasing) and cycles cannot be expressed.
-- **Size.** One function, class or module interface at a time; not whole services or systems.
+- **Size.** One function, class or module interface checked at a time; not whole services or systems. The units' models share one Lean library (`smh model`), so a project has one vocabulary rather than one per unit.
 - **Mutation testing.** Built-in mutants for Python, JavaScript, TypeScript, C and Rust (Rust with `--build "cargo build --release"`); other languages through hand-written patches and `--build`.
 - **Agents.** Claude Code, as a plugin or a skill. Other agents can read `skills/semantic-modeling/` as plain Markdown, untested.
 - **Platforms.** macOS and Linux, Python 3.9 or later.
@@ -413,6 +433,7 @@ What smh is for, and what it deliberately is not:
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
 - An agent skill for writing semantic models (`skills/semantic-modeling/`), installable with smh as a Claude Code plugin.
 - Tracking source spans and detecting changes.
+- A shared model that the units' Lean models import, and a report of units not tied to it (`smh model`).
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
 - Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.
 - Doubles with boundary values and per-field tolerances; exact doubles in Lean (`Smh.F64`).
