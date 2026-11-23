@@ -111,7 +111,9 @@ Prefer Lean: computable definitions served by the `Smh` library
 must be the one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
 integers. List any `sorry` in the report. A short reference model in another
 language is a stepping stone, later checked against the Lean one. Import the
-shared model rather than defining its types again. → G: Lean models
+shared model rather than defining its types again, and prove the unit's model
+is a view of it (`Smh.Refinement`, `Smh.FnRefinement`); `smh model status
+--check` must list the refinement as proved. → G: Lean models, Shared model
 
 ### 6. Trace the model to its sources
 Write `trace.json` (model definition → file and line span, or document and
@@ -167,7 +169,8 @@ Lead with what the user most needs to know: "all agree" is not the headline if
 the implementations disagree with each other. Include:
 - the unit, and where the model and configs are;
 - with several units: what the unit takes from the shared model, what it
-  added there, and what `smh model status` still reports;
+  added there, its refinement (proved or not), and what `smh model status
+  --check` still reports;
 - the rules, the theorems, and any `sorry`;
 - coverage: cases, mode, seed, observed fields, bounds, stubs;
 - every counterexample with its classification and evidence;

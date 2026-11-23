@@ -116,7 +116,8 @@ class ModelStatusTest(unittest.TestCase):
                 text = f.read()
             write(os.path.join(tmp, "model", "Model.lean"),
                   text.replace("end Model", "structure CallId where\n  value : String\n\n"
-                                            "structure Key where\n  session : String\n  callId : CallId\n\nend Model"))
+                                            "structure Key where\n  session : String\n  callId : CallId\n\n"
+                                            "def keys : Smh.Machine Nat Unit := sorry\n\nend Model"))
             connect(u1, "U1")
             result = smh("model", "status", tmp)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -128,7 +129,7 @@ class ModelStatusTest(unittest.TestCase):
             self.assertIn("lake update model", result.stdout)
             # Every unit still defines its own Key, connected or not.
             self.assertIn("REDEFINES A SHARED TYPE (3)", result.stdout)
-            self.assertIn("u1/U1.lean:9  structure Key  (shared: model/Model.lean:27 Key)", result.stdout)
+            self.assertRegex(result.stdout, r"u1/U1.lean:9  structure Key  \(shared: model/Model.lean:\d+ Key\)")
             self.assertNotIn("Key  (structure) in 3 units", result.stdout)
 
             # Connected, using the shared Key: nothing left but the per-unit types.
@@ -141,13 +142,45 @@ class ModelStatusTest(unittest.TestCase):
                 write(path, text.replace("structure Key where\n  session : String\n  callId : String  "
                                          "-- the provider's call ID\n  turn : Nat\n  deriving DecidableEq\n", ""))
             result = smh("model", "status", tmp)
-            self.assertIn("2 import the shared model", result.stdout)
+            self.assertIn("2 import the shared model, 0 refine it", result.stdout)
             self.assertIn("REDEFINES A SHARED TYPE (1)", result.stdout)        # u3 still has its own
+            self.assertIn("NO REFINEMENT (2)", result.stdout)
 
             shutil.rmtree(u3)
             result = smh("model", "status", tmp)
+            self.assertEqual(result.returncode, 1, result.stdout)            # types shared, behavior not
+            # A refinement of something that is not the shared model's does not count.
+            with open(os.path.join(u1, "U1.lean"), "a", encoding="utf-8") as f:
+                f.write("\ndef U1.selfView : Smh.Refinement machine machine := sorry\n")
+            self.assertIn("its refinements name nothing in the shared model: U1.selfView",
+                          smh("model", "status", tmp).stdout)
+            for unit, ns in ((u1, "U1"), (u2, "U2")):
+                with open(os.path.join(unit, f"{ns}.lean"), "a", encoding="utf-8") as f:
+                    f.write(f"\nnamespace {ns}\nopen Smh\ndef view : Refinement Model.keys machine := sorry\nend {ns}\n")
+            result = smh("model", "status", tmp)
             self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn("ok     every unit imports the shared model", result.stdout)
+            self.assertIn("2 import the shared model, 2 refine it", result.stdout)
+            self.assertIn("u2/U2.lean:17  U2.view : Refinement Model.keys machine", result.stdout)
+            self.assertIn("ok     every unit imports the shared model and refines it (proofs not checked", result.stdout)
+
+    def test_finding_refinements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Sub", "U.lean")
+            write(path, "import Model\n\nnamespace A\nnamespace B\n\n/-- doc -/\n"
+                        "def r : Smh.Refinement Model.sys m where\n  state := id\n\n"
+                        "def notOne : Refinement Model.sys m := x\n"
+                        "end B\n\ndef _root_.top : Smh.FnRefinement Model.f g := x\n"
+                        "private def hidden : Smh.Refinement Model.sys m := x\n"
+                        "section S\ndef inSection (x : Nat) : Smh.Refinement Model.sys (m x) := x\nend S\nend A\n")
+            found = {r["full"]: r for r in model_mod.refinements(path, tmp)}
+            # `Refinement` without `Smh.` only counts after `open Smh`.
+            self.assertEqual(sorted(found), ["A.B.r", "A.hidden", "A.inSection", "top"])
+            self.assertEqual(found["A.B.r"]["line"], 7)
+            self.assertEqual(found["A.B.r"]["module"], "Sub.U")
+            self.assertEqual(found["A.B.r"]["type"], "Smh.Refinement Model.sys m")
+            self.assertTrue(found["top"]["fn"])
+            self.assertTrue(found["A.hidden"]["private"])
+            self.assertFalse(found["A.B.r"]["private"])
 
     def test_init_without_a_local_smh_uses_git(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -169,23 +202,93 @@ class ModelStatusTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
 
 
+SHARED = """
+inductive Event | incA | incB
+  deriving DecidableEq, Repr
+
+structure State where
+  a : Nat
+  b : Nat
+
+/-- Two counters; each event bumps one. -/
+def counters : Smh.Machine State Event where
+  init := ⟨0, 0⟩
+  step s
+    | .incA => { s with a := s.a + 1 }
+    | .incB => { s with b := s.b + 1 }
+
+end Model"""
+
+PROVED = """import Model
+open Smh
+
+namespace UA
+
+/-- The unit sees only counter A, as a tick count. -/
+def machine : Machine Nat Unit where
+  init := 0
+  step n _ := n + 1
+
+def refinement : Refinement Model.counters machine where
+  state s := s.a
+  event | .incA => some () | .incB => none
+  init := rfl
+  step s ev := by cases ev <;> rfl
+
+/-- What the unit's view gives: counter A is the number of `incA` events. -/
+theorem countsA (events : List Model.Event) :
+    (Model.counters.run events).a = machine.run (events.filterMap refinement.event) :=
+  refinement.run events
+
+end UA
+"""
+
+SORRY = """import Model
+
+namespace UB
+
+def machine : Smh.Machine Nat Unit where
+  init := 0
+  step n _ := n + 2
+
+def refines : Smh.Refinement Model.counters machine where
+  state s := 2 * s.b
+  event | .incA => none | .incB => some ()
+  init := rfl
+  step s ev := sorry
+
+end UB
+"""
+
+
 @unittest.skipUnless(LAKE, "Lean (lake) is not installed")
 class ModelBuildTest(unittest.TestCase):
-    def test_the_new_shared_model_builds_and_a_unit_imports_it(self):
+    def test_refinements_are_built_and_checked_for_sorry(self):
         with tempfile.TemporaryDirectory() as tmp:
             made = model_mod.init(os.path.join(tmp, "model"), smh_path=os.path.join(ROOT, "lean"))
             with open(os.path.join(made["dir"], "Model.lean"), encoding="utf-8") as f:
                 text = f.read()
-            write(os.path.join(made["dir"], "Model.lean"),
-                  text.replace("end Model", "structure CallId where\n  value : String\n"
-                                            "  deriving DecidableEq, Repr, Lean.ToJson, Lean.FromJson\n\nend Model"))
-            unit = os.path.join(tmp, "u1")
-            write(os.path.join(unit, "lakefile.toml"),
-                  'name = "u1"\n\n[[require]]\nname = "model"\npath = "../model"\n\n[[lean_lib]]\nname = "U1"\n')
-            write(os.path.join(unit, "lean-toolchain"), model_mod.LEAN_TOOLCHAIN + "\n")
-            write(os.path.join(unit, "U1.lean"),
-                  "import Model\n\ndef first (c : Model.CallId) : String := c.value\n")
-            build = subprocess.run([LAKE, "build"], cwd=unit, capture_output=True, text=True)
-            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-            result = smh("model", "status", tmp)
-            self.assertEqual(result.returncode, 0, result.stdout)
+            write(os.path.join(made["dir"], "Model.lean"), text.replace("end Model", SHARED.strip()))
+            for name, lib, source in (("ua", "UA", PROVED), ("ub", "UB", SORRY)):
+                unit = os.path.join(tmp, name)
+                write(os.path.join(unit, "lakefile.toml"),   # no defaultTargets: --check builds the modules
+                      f'name = "{name}"\n\n[[require]]\nname = "model"\npath = "../model"\n\n'
+                      f'[[lean_lib]]\nname = "{lib}"\n')
+                write(os.path.join(unit, "lean-toolchain"), model_mod.LEAN_TOOLCHAIN + "\n")
+                write(os.path.join(unit, f"{lib}.lean"), source)
+
+            unchecked = smh("model", "status", tmp)
+            self.assertEqual(unchecked.returncode, 0, unchecked.stdout)       # both declare a refinement
+            result = smh("model", "status", tmp, "--check")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("UA.refinement : Refinement Model.counters machine  proved", result.stdout)
+            self.assertIn("NOT PROVED (1):\n  ub/UB.lean:9  UB.refines: rests on sorry", result.stdout)
+
+            path = os.path.join(tmp, "ub", "UB.lean")
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            write(path, text.replace("step s ev := sorry",
+                                     "step s ev := by cases ev <;> simp [Model.counters, machine]; omega"))
+            result = smh("model", "status", tmp, "--check")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("every refinement is proved without sorry", result.stdout)

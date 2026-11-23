@@ -82,7 +82,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
 | `smh trace view <file> --root <dir>` | 生成一个 HTML 页面，把每段被追踪的源码和照着它写的 Lean 定义左右对照显示。 |
 | `smh model init [dir]` | 创建共享模型：一个所有单元的模型都 import 的 Lean 库，让各单元共用一套词汇。 |
-| `smh model status [project]` | 列出没有 import 共享模型的单元、它们重复定义的类型，以及在多个单元里反复出现的类型和字段。 |
+| `smh model status [project] [--check]` | 列出没有 import 或没有精化共享模型的单元、它们重复定义的类型，以及在多个单元里反复出现的类型和字段；`--check` 报告依赖 `sorry` 的精化。 |
 
 用例按每批 50,000 个交给被测对象（`--batch N` 可以修改），所以不管输入空间多大，内存都很小：200 万个用例的检查，内存峰值大约 150 MB。每一批都会重新启动一次被测对象，所以启动慢的被测对象（比如每次启动都要编译代码）适合用更大的批次。穷举超过一百万个用例时，工具会提示可以改用 `--sample`。一次运行达到 500 个用例时，会拆给同时运行的多个被测对象副本（`--jobs N`，默认是 CPU 数，最多 8 个），所以被测对象在不同运行之间不能共用文件或其他状态。
 
@@ -393,7 +393,19 @@ python3 -m smh model status               # 读取当前目录下的所有 Lean 
 - 在多个单元里定义的同名类型，最相像的排在前面，并列出它们共有的成员：同一个概念被定义了好几次；
 - 在三个或更多单元里同名同类型的字段（如 `callId : String`）：用普通字符串表示的 ID，可以考虑在共享模型里给它单独一个类型。
 
-所有单元都 import 共享模型、且没有单元重复定义其中的类型时退出码为 0，否则为 1，没有单元时为 2。
+共用类型只是一半，另一半是行为。共享模型里放着系统各部分的状态机（`Smh.Machine State Event`：一个初始状态加一个转移函数），每个单元用 `Smh.Refinement` 证明自己的模型是其中某一个的视图：把共享状态投影成单元状态，把每个共享事件投影成单元事件（单元看不到的事件投影成 none），再证明两者每一步都一致。
+
+```lean
+def refinement : Smh.Refinement Model.counters machine where
+  state s := s.a                                  -- 这个单元只看计数器 A
+  event | .incA => some () | .incB => none
+  init := rfl
+  step s ev := by cases ev <;> rfl
+```
+
+有了这一条证明，库会给出其余结论：重放任意共享事件序列后再投影，等于单元重放投影后的事件（`Refinement.run`）；所以单元对自己所有可达状态证明的性质，对每个可达的共享状态的投影都成立（`Refinement.invariant`）；精化还可以组合，从单元到部分再到整个系统（`Refinement.trans`）。函数形式的单元用 `Smh.FnRefinement`：单元的函数等于某个共享函数，经过输入映射和输出映射来读。
+
+`status` 会列出每个单元的精化，以及 import 了共享类型却没有精化任何东西的单元。加上 `--check` 时，它会构建每个单元，让 Lean 列出每条精化依赖的公理，报告 `sorry` 以及三条标准公理之外的公理。所有单元都 import 共享模型、没有重复定义其中的类型、并且精化了它（加 `--check` 时还要求证明里没有 `sorry`）时退出码为 0，否则为 1，没有单元时为 2。
 
 ## 让 agent 写语义模型
 
@@ -433,7 +445,7 @@ smh 用来做什么，以及刻意不做什么：
 - 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。
 - 写语义模型的 agent skill（`skills/semantic-modeling/`），可以连同 smh 作为 Claude Code 插件安装。
 - 源码片段的追踪和变化检测。
-- 各单元的 Lean 模型共同 import 的共享模型，以及列出还没接上它的单元的报告（`smh model`）。
+- 各单元的 Lean 模型共同 import 并精化（`Smh.Refinement`）的共享模型，以及列出还没接上它的单元、并检查证明里有没有 `sorry` 的报告（`smh model`）。
 - 前置条件：排除无效输入，逐步修复无效序列，收缩时只尝试有效输入。
 - 已知差异的基线（`--baseline`），用于 CI，以及在有已知 bug 的代码上做变异测试。
 - 带边界值和按字段容差的浮点数；Lean 里精确的双精度数（`Smh.F64`）。

@@ -689,7 +689,7 @@ def cmd_model(args: argparse.Namespace) -> int:
         print("  next: `smh model status` lists the units, the lines each one needs to import it, and the "
               "types and fields to move into it")
         return 0
-    data = model_mod.status(args.dir or ".", args.model, args.min_units)
+    data = model_mod.status(args.dir or ".", args.model, args.min_units, check=args.check)
     lines, code = model_mod.report(data, args.show)
     print("\n".join(lines))
     return code
@@ -811,6 +811,8 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--min-units", type=int, default=model_mod.MIN_UNITS,
                    help=f"status: how many units make a field or type recurring (default {model_mod.MIN_UNITS})")
     p.add_argument("--show", type=int, default=10, help="status: rows shown per section (default 10)")
+    p.add_argument("--check", action="store_true",
+                   help="status: build each unit with refinements and report those resting on sorry or other axioms")
     p.set_defaults(func=cmd_model)
 
     args = parser.parse_args(argv)

@@ -13,12 +13,20 @@ building them, and reports
 - types defined in several units with the same members (one concept, defined
   several times), and
 - fields that recur across units with the same name and type (candidate
-  shared identities, such as `callId : String`).
+  shared identities, such as `callId : String`), and
+- for each unit, its refinements: definitions of type `Smh.Refinement` (the
+  unit's machine is a view of a shared machine) or `Smh.FnRefinement` (its
+  function is a shared function read through input and output maps). A unit
+  without one shares types but not behavior. `--check` builds the units and
+  asks Lean which axioms each refinement rests on, reporting `sorry`.
 """
 from __future__ import annotations
 
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import view as view_mod
@@ -150,6 +158,64 @@ def types(path: str) -> List[Dict[str, Any]]:
     return out
 
 
+_NS_OPEN = re.compile(r"^\s*(namespace|section)\b[ \t]*([\w.']*)")
+_NS_END = re.compile(r"^\s*end\b[ \t]*([\w.']*)\s*$")
+_REFINES = re.compile(r"(?<![\w.])(?:Smh\.)(Fn)?Refinement\b")
+_REFINES_OPEN = re.compile(r"(?<![\w.])(?:Smh\.)?(Fn)?Refinement\b")
+_OPEN_SMH = re.compile(r"^\s*open\b[^\n]*(?<![\w.])Smh\b", re.M)
+
+
+def _namespaces(lines: List[str]) -> List[str]:
+    """The namespace each line is in."""
+    stack: List[Tuple[str, str]] = []
+    out = []
+    for line in lines:
+        out.append(".".join(n for k, n in stack if k == "namespace" and n))
+        m = _NS_OPEN.match(line)
+        if m:
+            stack.append((m.group(1), m.group(2)))
+        elif _NS_END.match(line) and stack:
+            stack.pop()
+    return out
+
+
+def module_name(path: str, package_dir: str) -> str:
+    rel = os.path.relpath(path, package_dir)
+    return os.path.splitext(rel)[0].replace(os.sep, ".")
+
+
+def refinements(path: str, package_dir: str) -> List[Dict[str, Any]]:
+    """The refinements a Lean file declares: definitions whose type is
+    `Smh.Refinement ...` or `Smh.FnRefinement ...` (`Refinement` alone after
+    `open Smh`), with their full names."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    lines = text.split("\n")
+    ns = _namespaces(lines)
+    pattern = _REFINES_OPEN if _OPEN_SMH.search(text) else _REFINES
+    out = []
+    for d in view_mod.declarations(path):
+        if d["kind"] not in ("def", "theorem", "abbrev", "instance", "opaque") or not d["name"]:
+            continue
+        decl = d["text"].split("\n")
+        start = next((i for i, l in enumerate(decl) if view_mod._DECL.match(l)), 0)
+        signature = " ".join(decl[start:]).split(":=")[0]
+        signature = re.split(r"\bwhere\b", signature)[0]
+        m = pattern.search(signature)
+        if not m:
+            continue
+        name = d["name"]
+        line = d["first"] - 1 + start
+        if name.startswith("_root_."):
+            full = name[len("_root_."):]
+        else:
+            full = f"{ns[line]}.{name}" if ns[line] else name
+        out.append({"name": name, "full": full, "type": " ".join(signature[m.start():].split()),
+                    "fn": bool(m.group(1)), "path": path, "line": line + 1,
+                    "module": module_name(path, package_dir), "private": "private" in decl[start].split(name)[0]})
+    return out
+
+
 def _members(t: Dict[str, Any]) -> set:
     return {f for f, _ in t["fields"]} | set(t["ctors"])
 
@@ -161,7 +227,8 @@ def _rel(path: str, root: str) -> str:
     return "." if r == "." else r
 
 
-def status(root: str, model_dir: Optional[str] = None, min_units: int = MIN_UNITS) -> Dict[str, Any]:
+def status(root: str, model_dir: Optional[str] = None, min_units: int = MIN_UNITS,
+           check: bool = False) -> Dict[str, Any]:
     root = os.path.abspath(root)
     if model_dir is None:
         beside = os.path.join(root, DEFAULT_DIR)
@@ -178,11 +245,15 @@ def status(root: str, model_dir: Optional[str] = None, min_units: int = MIN_UNIT
         pkg = package(model_dir)
         nested = [d for d in dirs if d != model_dir and d.startswith(model_dir + os.sep)]
         files = lean_files(model_dir, nested)
+        shared_names = set()
         for f in files:
             for t in types(f):
                 shared_types.setdefault(t["name"], t)
+            for d in view_mod.declarations(f):
+                if d["name"]:
+                    shared_names.add(d["name"].split(".")[-1])
         shared = {"dir": model_dir, "name": pkg["name"], "libs": pkg["libs"] or [pkg["name"].capitalize()],
-                  "types": shared_types}
+                  "types": shared_types, "names": shared_names}
 
     units = []
     for d, pkg in packages:
@@ -201,6 +272,12 @@ def status(root: str, model_dir: Optional[str] = None, min_units: int = MIN_UNIT
             unit["imports_shared"] = any(i.split(".")[0] in roots for i in imported)
             unit["requires_shared"] = shared["name"] in pkg["requires"]
             unit["redefines"] = [t for t in unit_types if t["name"] in shared_types]
+            refs = [r for f in files for r in refinements(f, d)]
+            for r in refs:
+                r["shared"] = _mentions_shared(r["type"], shared, files)
+            unit["refinements"] = refs
+            if check and refs:
+                unit["proofs"] = check_proofs(d, refs)
         units.append(unit)
 
     # The same concept in several units: a type name defined in `min_units` or
@@ -260,6 +337,93 @@ def status(root: str, model_dir: Optional[str] = None, min_units: int = MIN_UNIT
             "smh_copies": [d for d, p in packages if _is_smh(p)]}
 
 
+def _mentions_shared(type_text: str, shared: Dict[str, Any], files: List[str]) -> bool:
+    """Whether a refinement's type names something in the shared model: a
+    name under its library's namespace (`Model.system`), or a shared name the
+    unit has opened."""
+    roots = shared["libs"]
+    names = [n for n in _HEAD.findall(type_text) if not n.startswith("Smh.") and n not in ("Refinement", "FnRefinement")]
+    if any(n.split(".")[0] in roots for n in names):
+        return True
+    opened = False
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            if re.search(rf"^\s*open\b[^\n]*\b(?:{'|'.join(map(re.escape, roots))})\b", fh.read(), re.M):
+                opened = True
+    return opened and any(n in shared["names"] for n in names)
+
+
+# Axioms every Lean proof may use; anything else (sorryAx, Lean.ofReduceBool
+# from native_decide, a declared axiom) is reported.
+STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+BUILD_TIMEOUT = 1800
+
+
+def lake() -> Optional[str]:
+    found = shutil.which("lake")
+    if found:
+        return found
+    elan = os.path.expanduser("~/.elan/bin/lake")
+    return elan if os.path.exists(elan) else None
+
+
+def check_proofs(unit_dir: str, refs: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Build the unit and ask Lean which axioms each refinement rests on.
+    Returns, by full name, {"ok": bool, "problem": str, "axioms": [...]}."""
+    tool = lake()
+    if not tool:
+        return {r["full"]: {"ok": False, "problem": "not checked: Lean (lake) is not installed"} for r in refs}
+    # The modules themselves: a package without default targets builds nothing on `lake build`.
+    modules = list(dict.fromkeys(r["module"] for r in refs))
+    try:
+        build = subprocess.run([tool, "build", *modules], cwd=unit_dir, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {r["full"]: {"ok": False, "problem": f"lake build took over {BUILD_TIMEOUT}s"} for r in refs}
+    if build.returncode != 0:
+        lines = [l for l in (build.stdout + build.stderr).splitlines() if "error" in l.lower()] or \
+                (build.stdout + build.stderr).splitlines()
+        return {r["full"]: {"ok": False, "problem": "lake build failed: " + (lines[0].strip() if lines else "")}
+                for r in refs}
+    out: Dict[str, Dict[str, Any]] = {}
+    public = [r for r in refs if not r["private"]]
+    for r in refs:
+        if r["private"]:
+            out[r["full"]] = {"ok": False, "problem": "private: make it public so its axioms can be printed"}
+    if not public:
+        return out
+    modules = list(dict.fromkeys(r["module"] for r in public))
+    source = "".join(f"import {m}\n" for m in modules) + "".join(f"#print axioms {r['full']}\n" for r in public)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "SmhAxioms.lean")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(source)
+        try:
+            run = subprocess.run([tool, "env", "lean", path], cwd=unit_dir, capture_output=True, text=True,
+                                 timeout=BUILD_TIMEOUT)
+            text = run.stdout + run.stderr
+        except subprocess.TimeoutExpired:
+            text = ""
+    found: Dict[str, List[str]] = {}
+    for m in re.finditer(r"'([^']+)' depends on axioms: \[([^\]]*)\]", text):
+        found[m.group(1).replace("«", "").replace("»", "")] = [a.strip() for a in m.group(2).split(",") if a.strip()]
+    for m in re.finditer(r"'([^']+)' does not depend on any axioms", text):
+        found[m.group(1).replace("«", "").replace("»", "")] = []
+    errors = [l.strip() for l in text.splitlines() if "error" in l]
+    for r in public:
+        if r["full"] not in found:
+            out[r["full"]] = {"ok": False, "problem": "could not print its axioms: " + (errors[0] if errors else text.strip()[:200])}
+            continue
+        extra = [a for a in found[r["full"]] if a not in STANDARD_AXIOMS]
+        if "sorryAx" in extra:
+            problem = "rests on sorry"
+        elif extra:
+            problem = "uses axioms beyond the standard three: " + ", ".join(extra)
+        else:
+            problem = ""
+        out[r["full"]] = {"ok": not extra, "problem": problem, "axioms": found[r["full"]]}
+    return out
+
+
 def _require(unit: Dict[str, Any], shared: Dict[str, Any]) -> str:
     """The dependency on the shared model, as the unit's lakefile writes it."""
     # Lake resolves `..` after following links, so the path is between real paths.
@@ -270,8 +434,9 @@ def _require(unit: Dict[str, Any], shared: Dict[str, Any]) -> str:
 
 
 def report(data: Dict[str, Any], show: int = 10) -> Tuple[List[str], int]:
-    """Text lines and the exit code: 0 when every unit imports the shared model
-    and none redefines its types, 1 otherwise, 2 when there are no units."""
+    """Text lines and the exit code: 0 when every unit imports the shared model,
+    redefines none of its types and refines it (with `check`: by proofs without
+    sorry), 1 otherwise, 2 when there are no units."""
     root, shared, units = data["root"], data["shared"], data["units"]
     out: List[str] = []
     if not units:
@@ -283,9 +448,11 @@ def report(data: Dict[str, Any], show: int = 10) -> Tuple[List[str], int]:
 
     if shared:
         connected = [u for u in units if u["imports_shared"]]
+        refining = [u for u in units if any(r["shared"] for r in u["refinements"])]
         out.append(f'shared model: {_rel(shared["dir"], root)} (package {shared["name"]}, '
                    f'library {", ".join(shared["libs"])}): {len(shared["types"])} types')
-        out.append(f"units: {len(units)} Lean packages, {len(connected)} import the shared model")
+        out.append(f"units: {len(units)} Lean packages, {len(connected)} import the shared model, "
+                   f"{len(refining)} refine it")
         islands = [u for u in units if not u["imports_shared"]]
         if islands:
             out.append("")
@@ -308,6 +475,34 @@ def report(data: Dict[str, Any], show: int = 10) -> Tuple[List[str], int]:
                 out.append(f'  {_rel(t["path"], root)}:{t["line"]}  {t["kind"]} {t["full"]}'
                            f'  (shared: {_rel(s["path"], root)}:{s["line"]} {s["full"]})')
             out.extend(more(rows))
+        loose = [u for u in connected if u not in refining]
+        if loose:
+            out.append("")
+            out.append(f"NO REFINEMENT ({len(loose)}): the unit uses the shared types, but nothing ties its "
+                       "behavior to the shared model. Define `Smh.Refinement <shared machine> <unit machine>` "
+                       "(or `Smh.FnRefinement <shared function> <unit function>`) and prove it:")
+            for u in loose[:show]:
+                other = [r for r in u["refinements"] if not r["shared"]]
+                note = f'  (its refinements name nothing in the shared model: {other[0]["full"]})' if other else ""
+                out.append(f'  {_rel(u["dir"], root)}{note}')
+            out.extend(more(loose))
+        rows = [(u, r) for u in refining for r in u["refinements"] if r["shared"]]
+        if rows:
+            out.append("")
+            out.append(f"REFINEMENTS ({len(rows)} in {len(refining)} units)")
+            for u, r in rows[:show]:
+                proof = u.get("proofs", {}).get(r["full"])
+                verdict = "" if proof is None else ("  proved" if proof["ok"] else f'  NOT PROVED: {proof["problem"]}')
+                out.append(f'  {_rel(r["path"], root)}:{r["line"]}  {r["full"]} : {r["type"]}{verdict}')
+            out.extend(more(rows))
+            failed = [(u, r, u["proofs"][r["full"]]) for u in units for r in u["refinements"]
+                      if u.get("proofs", {}).get(r["full"]) and not u["proofs"][r["full"]]["ok"]]
+            if failed:
+                out.append("")
+                out.append(f"NOT PROVED ({len(failed)}):")
+                for u, r, p in failed[:show]:
+                    out.append(f'  {_rel(r["path"], root)}:{r["line"]}  {r["full"]}: {p["problem"]}')
+                out.extend(more(failed))
     else:
         out.append(f"no shared model under {root}: every unit defines its own types and nothing ties one "
                    f"unit's model to another's. Create one with `smh model init` ({DEFAULT_DIR}/), "
@@ -334,10 +529,17 @@ def report(data: Dict[str, Any], show: int = 10) -> Tuple[List[str], int]:
             out.append(f'  {r["field"]} : {r["type"]}  in {len(r["units"])} units')
         out.extend(more(rows))
 
-    ok = bool(shared) and all(u["imports_shared"] and not u["redefines"] for u in units)
+    checked = any("proofs" in u for u in units)
+    proved = all(p["ok"] for u in units for p in u.get("proofs", {}).values())
+    ok = bool(shared) and proved and all(
+        u["imports_shared"] and not u["redefines"] and any(r["shared"] for r in u["refinements"]) for u in units)
     out.append("")
-    out.append("ok     every unit imports the shared model" if ok else
-               "not ok: the unit models are not tied to one shared model")
+    if ok:
+        out.append("ok     every unit imports the shared model and refines it"
+                   + ("; every refinement is proved without sorry" if checked else
+                      " (proofs not checked: --check builds the units and looks for sorry)"))
+    else:
+        out.append("not ok: the unit models are not tied to one shared model")
     return out, 0 if ok else 1
 
 
@@ -353,9 +555,16 @@ type per kind of ID), the entities and the states they go through, and the
 events that move them. A unit's model imports this library and adds only what
 is particular to that unit; a concept two units need is defined here, once.
 
-`smh model status` lists the units that do not import this library, the types
-a unit defines that are already here, and the types and fields that recur
-across units (candidates to move here).
+The behavior lives here too: a machine (`Smh.Machine State Event`) for each
+part of the system, or one for all of it, and shared functions. Each unit
+proves that its own model is a view of one of them (`Smh.Refinement`,
+`Smh.FnRefinement`), so what is proved here holds of every unit's view, and
+what a unit proves of its view holds of the shared machine's states.
+
+`smh model status` lists the units that do not import this library or do not
+refine it, the types a unit defines that are already here, and the types and
+fields that recur across units (candidates to move here); `--check` reports
+refinements that rest on `sorry`.
 -/
 
 namespace {lib}
@@ -365,6 +574,11 @@ namespace {lib}
 -- structure SessionId where
 --   value : String
 --   deriving DecidableEq, Repr, Lean.ToJson, Lean.FromJson
+
+-- A part of the system as a machine. Replace with your project's.
+-- def approvals : Smh.Machine ApprovalState ApprovalEvent where
+--   init := ...
+--   step s e := ...
 
 end {lib}
 '''

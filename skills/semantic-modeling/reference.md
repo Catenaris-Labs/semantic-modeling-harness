@@ -45,7 +45,7 @@ Use the Lean version in `lean/lean-toolchain`.
 | `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes; see G: Tracing. |
 | `smh trace view <trace.json> --root <dir> [--model PATH] [--rules FILE] [--out FILE]` | HTML page: each source span next to its Lean definitions; see G: Tracing. |
 | `smh model init [DIR] [--smh DIR] [--name LIB]` | Create the shared model's Lean package (default `model/`), depending on the nearby copy of `Smh` (else git); see G: Shared model. |
-| `smh model status [PROJECT] [--model DIR] [--min-units N] [--show K]` | Units not importing the shared model, redefined shared types, recurring types and fields; exit 0 / 1 / 2 (no units). |
+| `smh model status [PROJECT] [--model DIR] [--min-units N] [--show K] [--check]` | Units not importing or not refining the shared model, redefined shared types, recurring types and fields; `--check` builds the units and reports refinements resting on `sorry` or other axioms; exit 0 / 1 / 2 (no units). |
 
 - Cases go to subjects in batches of 50,000 (`--batch N`); each batch starts
   each subject again, so memory stays bounded however large the domain.
@@ -761,11 +761,48 @@ across units can even be stated.
 - **Per-unit protocol types stay per unit**: the `Input`, `Output` and
   `Trace` a unit's probe exchanges belong to that unit. `status` still lists
   them under "same type name"; say so in the report rather than merging them.
+- **Each unit proves it is a view of the shared model.** The shared model
+  holds machines (`Smh.Machine State Event`) for the parts of the system and
+  shared functions; the unit declares a refinement and proves it:
+
+  ```lean
+  def machine : Smh.Machine Nat Unit where      -- the unit's own model
+    init := 0
+    step n _ := n + 1
+
+  def refinement : Smh.Refinement Model.counters machine where
+    state s := s.a                               -- shared state → unit state
+    event | .incA => some () | .incB => none     -- events the unit sees
+    init := rfl
+    step s ev := by cases ev <;> rfl
+  ```
+
+  A unit that is a function: `Smh.FnRefinement sharedFn unitFn` with
+  `input`, `output` and `agrees : ∀ a, unitFn a = output (sharedFn (input
+  a))`. A unit whose model is a judge over scenarios still has a machine
+  inside (the state its expectations are computed from): refine that.
+- What the library gives from a refinement `r`: `r.run events` (replaying
+  shared events and projecting = the unit replaying the projected events),
+  `r.invariant P hP hx` (a property of all reachable unit states holds of the
+  projection of every reachable shared state), `r.trans` (compose unit → part
+  → system). Prove properties that span units on the shared machine; prove
+  per-unit properties on the unit's machine and carry them over.
+- **When the refinement does not go through**, one of the two models is
+  wrong about the other: the unit sees an event the shared machine does not
+  have, or the projection loses state the unit depends on. Fix the shared
+  model (with evidence, ground rule 2) or the projection; never weaken the
+  unit's model to make the proof easier.
+- The refinement must be a public, named definition whose type is written
+  `Smh.Refinement ...` / `Smh.FnRefinement ...` (`Refinement ...` after
+  `open Smh`) so `status` finds it. `status --check` builds each unit and
+  prints the axioms of each refinement; `sorry`, `native_decide`
+  (`Lean.ofReduceBool`) or a declared axiom fails the check.
 - A unit joins with a dependency in its lakefile (`status` prints the exact
   lines with the relative path) and `import Model`; run `lake update model`
   in the unit once, then rebuild it.
-- `status` exits 1 while any unit does not import the shared model or
-  redefines one of its types. A redefinition that is really a different
+- `status` exits 1 while any unit does not import the shared model,
+  redefines one of its types or has no refinement of it (with `--check`, one
+  resting on `sorry`). A redefinition that is really a different
   concept is renamed, not merged.
 - Changing a shared type changes every unit that uses it: rebuild them all
   (a loop over the units' `lake build`) and rerun their checks.

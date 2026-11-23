@@ -82,7 +82,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
 | `smh trace view <file> --root <dir>` | Write an HTML page showing each traced source span next to the Lean definitions written from it. |
 | `smh model init [dir]` | Create the shared model: a Lean library every unit's model imports, so the units share one vocabulary. |
-| `smh model status [project]` | List units that do not import the shared model, types they redefine, and types and fields that recur across units. |
+| `smh model status [project] [--check]` | List units that do not import or refine the shared model, types they redefine, and types and fields that recur across units; `--check` reports refinements resting on `sorry`. |
 
 Cases go to the subjects in batches of 50,000 (`--batch N`), so memory stays small however large the domain is: a 2-million-case check peaks at about 150 MB. Each batch starts each subject again, so a subject with a slow start (one that compiles code, say) benefits from larger batches. An exhaustive run over more than a million cases prints a note suggesting `--sample`. Runs of 500 cases or more are split among several copies of each subject running at once (`--jobs N`, by default the number of CPUs up to 8), so subjects must not share files or other state between runs.
 
@@ -393,7 +393,19 @@ python3 -m smh model status               # reads every Lean package under the c
 - type names defined in several units, most alike first, with the members they have in common: one concept defined several times;
 - fields with the same name and type in three or more units (`callId : String`): an ID kept as a plain string is a candidate for its own shared type.
 
-It exits 0 when every unit imports the shared model and none redefines its types, 1 otherwise, and 2 when there are no units.
+Sharing types is half of it; the other half is behavior. The shared model holds machines (`Smh.Machine State Event`: a start state and a step function) for the parts of the system, and each unit proves that its own model is a view of one of them with an `Smh.Refinement`: a projection of the shared state onto the unit's state, of each shared event onto the unit's event (or none, for events it does not see), and a proof that the two agree step by step.
+
+```lean
+def refinement : Smh.Refinement Model.counters machine where
+  state s := s.a                                  -- the unit sees counter A
+  event | .incA => some () | .incB => none
+  init := rfl
+  step s ev := by cases ev <;> rfl
+```
+
+From that proof the library gives the rest: replaying any shared event sequence and projecting equals the unit's replay of the projected events (`Refinement.run`), so a property the unit proves of its reachable states holds of every reachable shared state (`Refinement.invariant`), and refinements compose, unit to part to system (`Refinement.trans`). A unit that is a function uses `Smh.FnRefinement`: its function is a shared function read through an input and an output map.
+
+`status` lists each unit's refinements and the units that import shared types but refine nothing. With `--check` it builds each unit and asks Lean which axioms every refinement rests on, reporting `sorry` and anything beyond the standard three. It exits 0 when every unit imports the shared model, redefines none of its types and refines it (with `--check`, by proofs without `sorry`), 1 otherwise, and 2 when there are no units.
 
 ## Writing semantic models with an agent
 
@@ -433,7 +445,7 @@ What smh is for, and what it deliberately is not:
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
 - An agent skill for writing semantic models (`skills/semantic-modeling/`), installable with smh as a Claude Code plugin.
 - Tracking source spans and detecting changes.
-- A shared model that the units' Lean models import, and a report of units not tied to it (`smh model`).
+- A shared model that the units' Lean models import and refine (`Smh.Refinement`), and a report of units not tied to it, with their proofs checked for `sorry` (`smh model`).
 - Preconditions: invalid inputs left out, invalid sequences repaired step by step, shrinking kept valid.
 - Baselines of known differences (`--baseline`), for CI and for mutation testing on code with known bugs.
 - Doubles with boundary values and per-field tolerances; exact doubles in Lean (`Smh.F64`).
