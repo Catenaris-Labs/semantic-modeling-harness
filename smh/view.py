@@ -34,6 +34,29 @@ _DECL = re.compile(r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|p
 # Lines that end the previous declaration.
 _BREAK = re.compile(r"^(?:/--|@\[|namespace\b|end\b|section\b|open\b|variable\b|#|set_option\b|attribute\b|mutual\b)")
 _NAME = re.compile(r"[A-Za-z_][\w.']*")
+_NS_OPEN = re.compile(r"^\s*(namespace|section)\b[ \t]*([\w.']*)")
+_NS_END = re.compile(r"^\s*end\b[ \t]*([\w.']*)\s*$")
+
+
+def namespaces(lines: List[str]) -> List[str]:
+    """The namespace each line is in."""
+    stack: List[Tuple[str, str]] = []
+    out = []
+    for line in lines:
+        out.append(".".join(n for k, n in stack if k == "namespace" and n))
+        m = _NS_OPEN.match(line)
+        if m:
+            stack.append((m.group(1), m.group(2)))
+        elif _NS_END.match(line) and stack:
+            stack.pop()
+    return out
+
+
+def full_name(namespace: str, name: str) -> str:
+    """A declaration's name with the namespace it is declared in."""
+    if name.startswith("_root_."):
+        return name[len("_root_."):]
+    return f"{namespace}.{name}" if namespace and name else name
 _RULE = re.compile(r"\b([A-Z])(\d+)([a-z]?)(?:\s*[-–]\s*\1?(\d+))?\b")
 
 
@@ -54,6 +77,7 @@ def declarations(path: str) -> List[Dict[str, Any]]:
     line (a doc comment just above is included), and its text."""
     with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")
+    ns = namespaces(lines)
     starts = []
     for i, line in enumerate(lines):
         m = _DECL.match(line)
@@ -74,7 +98,7 @@ def declarations(path: str) -> List[Dict[str, Any]]:
                 break
             if lines[j].strip():
                 last = j
-        out.append({"kind": kind, "name": name, "path": path, "first": first + 1, "last": last + 1,
+        out.append({"kind": kind, "name": name, "full": full_name(ns[i], name), "path": path, "first": first + 1, "last": last + 1,
                     "text": "\n".join(lines[first:last + 1])})
     return out
 
@@ -165,7 +189,11 @@ def build(trace_file: str, root: str, model: List[str], rules_file: Optional[str
     by_name: Dict[str, List[int]] = {}
     for k, d in enumerate(decls):
         if d["name"]:
-            for key in {d["name"], d["name"].split(".")[-1]}:
+            # As written, and every dotted suffix of the full name: `bisectLeft`,
+            # `Bisect.bisectLeft` and `Model.Bisect.bisectLeft` all find it.
+            parts = d["full"].split(".")
+            keys = {d["name"]} | {".".join(parts[j:]) for j in range(len(parts))}
+            for key in keys:
                 by_name.setdefault(key, []).append(k)
     theorems = [k for k, d in enumerate(decls) if d["kind"] in ("theorem", "lemma")]
 

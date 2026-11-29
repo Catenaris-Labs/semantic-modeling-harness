@@ -117,6 +117,7 @@ end M
         self.assertEqual((decls["firstDeny"]["first"], decls["firstDeny"]["last"]), (3, 7))   # with its doc comment
         self.assertEqual((decls["decision"]["first"], decls["decision"]["last"]), (9, 11))
         self.assertEqual(decls["firstDeny_none"]["last"], 14)                                  # not `end M`
+        self.assertEqual(decls["decision"]["full"], "M.decision")
         self.assertEqual(view.rules("decision (rules R1-R3, V9b) and Q4"), ["R1", "R2", "R3", "V9b", "Q4"])
 
     def test_view_links_entries_to_declarations_and_theorems(self):
@@ -131,7 +132,7 @@ end M
             entries = [
                 {"semantics": "firstDeny", "source": {"path": "gate.ts", "lines": [10, 12]}},
                 {"semantics": "R4 rules", "source": {"path": "gate.ts", "lines": [20, 21]}},
-                {"semantics": "the guard loop", "model": ["decision"], "source": {"path": "gate.ts", "lines": [1, 2]}},
+                {"semantics": "the guard loop", "model": ["M.decision"], "source": {"path": "gate.ts", "lines": [1, 2]}},
             ]
             with open(trace, "w", encoding="utf-8") as f:
                 json.dump(entries, f)

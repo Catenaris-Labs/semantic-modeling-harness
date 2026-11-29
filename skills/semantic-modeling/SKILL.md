@@ -11,10 +11,10 @@ apart:
 
 - **The model follows the code.** It is written from the code, and `smh`
   shows it is **accurate**: the model and the real code give the same answers
-  on the same inputs (steps 2–4 and 6–9; step 9 shows the check is strong
-  enough that code differing from the model would be caught).
+  on the same inputs, and a check strong enough that code differing from the
+  model would be caught (part 2 of the workflow).
 - **The specification follows the documentation.** Each documented claim,
-  with its source, is a theorem about the model (steps 1 and 5). A proved
+  with its source, is a theorem about the model (parts 1 and 3). A proved
   theorem says the code meets the claim, as far as the model is accurate; a
   theorem that fails, with a counterexample reproduced on the real code, is a
   bug or a question for the authors.
@@ -29,7 +29,8 @@ checkout or `pip install` it (reference: Install). For Lean models, copy the
 `Smh` library (`${CLAUDE_PLUGIN_ROOT}/lean`, or `<checkout>/lean`) into your
 work directory and depend on the copy (`path = "smh-lean"`): its build writes
 into the folder, and the plugin's folder changes with every update. Check
-`smh --version` before starting.
+`smh --version` before starting; if `lake` is not found, add `~/.elan/bin`
+to the PATH.
 
 ## Ground rules
 
@@ -67,27 +68,39 @@ into the folder, and the plugin's folder changes with every update. Check
 
 ## Workflow
 
-### 1. Scope and write the specification
+Three parts: what the code must do (the specification), what it does (the
+model, shown accurate), and whether the one meets the other (the proofs).
+Write the specification before reading the code. Theorems may be drafted as
+soon as the model exists, but count as results only once the check shows the
+model accurate: a proof about an inaccurate model says nothing about the code.
+
+### Part 1. The specification
+
+#### 1. Scope the unit
 Pick one unit with a clear boundary (a function, a class, a module's
 interface, a state machine) and list its inputs, outputs and external
-dependencies. smh compares JSON answers of functions and of state machines
-replayed from fresh state; concurrency, performance, real I/O and memory
-safety are outside what it can check: say so rather than stretch it. Read the
-docs, tests and standards **before** the code, and write the claims they make
-as numbered rules (R1, R2, ...), each with its source. Reading the code first
-would let it seep into the specification. Ask the user about ambiguous
-claims; mark claims written from memory when docs are not available. Keep the
-rules in one file next to the model (`RULES.md`, or the model's doc comment)
-and trace it like code. → G: Rules
+dependencies. smh compares JSON answers of functions, of state machines
+replayed from fresh state, and of recorded runs of a whole system;
+concurrency, performance, real I/O and memory safety are outside what it can
+check: say so rather than stretch it.
+- **Several units** share one model. Read it and run `smh model status`
+  first, or create it with `smh model init`: this unit's identities,
+  entities and events come from there. → G: Shared model
+- **Several implementations of one behavior:** the model follows the one the
+  user names (ground rule 7); all the others are checked against it.
+  → G: Several implementations
 
-When the project has, or will have, more than one unit, the units share one
-model: read the shared model and run `smh model status` first, or create it
-with `smh model init`. This unit's identities, entities and events come from
-there; a concept a second unit needs moves there now. Once the shared model
-has machines, check them against recorded runs of the real system (a config
-with `"cases"`, served by `Smh.serveMachine`). → G: Shared model
+#### 2. Write the specification
+Read the docs, tests and standards **before** the code, and write the claims
+they make as numbered rules (R1, R2, ...), each with its source. Reading the
+code first would let it seep into the specification. Ask the user about
+ambiguous claims (ground rule 6); mark claims written from memory when docs
+are not available. Keep the rules in one file next to the model (`RULES.md`,
+or the model's doc comment) and trace it like code. → G: Rules
 
-### 2. Describe the input domain (`domain.json`)
+### Part 2. The model, shown accurate
+
+#### 3. Describe the input domain (`domain.json`)
 Every input the behavior depends on is a field, including the answers of
 stubbed dependencies. Start small and finite, so the check is exhaustive; then
 widen to unbounded types for random cases with boundary values and shrinking.
@@ -100,69 +113,70 @@ fields in `observe`, with a `tolerance` for floating-point results.
 - **Inputs the code cannot be given** (undefined behavior in C, a call the
   interface's types forbid, a state no operation sequence reaches): a
   **precondition**, not domain tricks or probe logic. Inputs the docs leave
-  undefined are still checked: the model gives the code's answer, and the
-  theorems take the docs' conditions as hypotheses. An error the code raises
-  (`pop` on an empty queue) is the output, not an invalid input.
+  undefined are still checked: the model gives the code's answer. An error
+  the code raises (`pop` on an empty queue) is the output, not an invalid
+  input.
 → G: Domains, Stateful code, Preconditions
 
-### 3. Several implementations of one behavior
-Write the model from one of them (ground rule 7) and check all against it;
-every difference is a result for the user, even when each implementation
-documents its own behavior. Count how they differ from each other with one
-probe as `--semantics`. An implementation that differs by design gets its own
-model variant, selected with `--semantics "<model> <variant>"`, and the
-specification's theorems are proved for each variant.
-→ G: Several implementations
-
-### 4. Write a probe per implementation
+#### 4. Write a probe per implementation
 It calls the real code, replaces every external dependency with the value in
 `input`, starts each case from fresh state, reports failures as `error`
-(the exception's class; set `"compareErrors": true` when the class is
-specified) instead of crashing, reads to end of input and exits 0. One probe
-may serve several implementations, selected by an argument.
+(the exception's class, with `"compareErrors": true`: the model follows the
+code, so it must raise the same class whether or not the docs name it)
+instead of crashing, flushes each answer, reads to end of input and exits 0.
+Leave out an optional argument when its field is `null`, so defaults are
+checked too. One probe may serve several implementations, selected by an
+argument.
 → reference: Probe templates
 
-### 5. Write the semantic model, then the specification's theorems
-Now read the code, and write in Lean what it does: its cases, its order of
-checks, its error paths, its limits, including what the specification
-forbids. Name the code each definition comes from (step 6). Then state each
-rule as a theorem about the model, citing the rule, and prove it. A theorem
-that fails: write the counterexample as a Lean `example` or theorem
-(`¬ claim`), reproduce it on the real code (a domain case or a test), and
-report it (ground rule 3). A decidable rule can also run as a judge on the
-code's answers (`Smh.serveSpec`), so it is checked on every case, not only
-proved about the model.
-Use computable definitions served by the `Smh` library
-(`Smh.serve`; `Smh.serveSpec` for a decidable spec as a judge,
-`Smh.serveJudgeExcept` when the judge must accept specified failures;
-`Smh.servePrecondition`). Derive JSON instances; use `Smh.F64` for doubles
-(it cannot carry the sign of zero). The definition you prove theorems about
-must be the one that runs: no `implemented_by`, `extern` or `partial`. Mind fixed-width
-integers. List any `sorry` in the report. A short reference model in another
-language is a stepping stone, later checked against the Lean one. Import the
-shared model rather than defining its types again, and prove the unit's model
-is a view of it (`Smh.Refinement`, `Smh.FnRefinement`); `smh model status
---check` must list the refinement as proved. → G: Lean models, Shared model
+#### 5. Write the model from the code
+**First look for a translation tool** for the unit's language (the table in
+the reference, else an online search) and try it on this unit. If it
+produces Lean that runs under `Smh.serve` and covers the unit, its output is
+the model's first draft; everything below still applies, and the check
+decides whether it is accurate. Otherwise, and for the parts it does not
+cover, translate by hand. → G: Translation tools
 
-### 6. Trace the model to the code
+Read the code and write in Lean what it does: its cases, its order of
+checks, its error paths, its limits, its bugs. Name the code each definition
+comes from, for the trace. The definition that runs is the one theorems
+will be about: computable and total, no `implemented_by`, `extern` or
+`partial`; mind fixed-width integers; use `Smh.F64` for doubles. A short reference
+model in another language is a stepping stone, later checked against the
+Lean one. → G: Lean models, reference: Lean templates
+- **Several units:** import the shared model rather than defining its types
+  again, move a concept a second unit needs there now, and prove the unit's
+  model is a view of it (`Smh.Refinement`, `Smh.FnRefinement`); `smh model
+  status --check` must list the refinement as proved. → G: Shared model
+- **Several implementations:** one that differs by design gets its own model
+  variant, selected with `--semantics "<model> <variant>"`.
+  → G: Several implementations
+
+#### 6. Trace the model to the code
 Write `trace.json` (model definition → the file and line span it was written
-from; a rule → its document and version), run `smh trace pin`, and check the first and last lines it prints.
-When the code changes, `smh trace check` names the spans to re-read; re-pin a
-changed span (`--force`) only after the model matches it again (the check
-passes with a baseline of classified differences). For code without source on
-disk, pin a snapshot or version and say what will not be detected. Name the
-Lean declarations in each entry (`"model": [...]`) so `smh trace view` can
-show code and model side by side for a reviewer.
-→ G: Tracing
+from; a rule → its document and version), run `smh trace pin`, and check the
+first and last lines it prints. When the code changes, `smh trace check`
+names the spans to re-read; re-pin a changed span (`--force`) only after the
+model matches it again (the check passes with a baseline of classified
+differences). For code without source on disk, pin a snapshot or version
+and say what will not be detected. Name the Lean declarations in each entry
+(`"model": [...]`) so `smh trace view` can show code and model side by side
+for a reviewer. → G: Tracing
 
-### 7. Check
+#### 7. Check
 `smh check smh.json --report report.json`. Exit 0 agrees, 1 has
 counterexamples, 2 means the check could not be completed: never a pass; fix
 it first. A crash names the input that causes it (often a bug worth
 reporting); "the cases affect each other" means a probe keeps state between
 cases. Keep the report: it records what was checked.
+- **Several implementations:** every difference from the model is a result
+  for the user, even when each implementation documents its own behavior;
+  count how they differ from each other with one probe as `--semantics`.
+- **Shared machines:** check them against recorded runs of the real system
+  too (a config with `"cases"`, served by `Smh.serveMachine`).
+  → G: Shared model
 
-### 8. Triage every counterexample
+#### 8. Triage every counterexample
 For each one, starting with the smallest, decide what is wrong and write down
 the evidence:
 
@@ -172,15 +186,11 @@ the evidence:
 | the setup | the probe translates wrongly, or the input cannot happen | fix the probe or the domain, say so |
 | the environment | the code depends on something the probe does not fix (time, randomness, a global) | make it an input, say so |
 
-A **judge rejection** is different: the judge is the specification, so a
-rejected answer is the code breaking a rule (report it, as for a failed
-theorem) unless the judge misstates the rule or the setup is wrong.
-
 With thousands, classify every one with a script over the report; zero may
 remain unexplained. When all are classified, save the report: as `--baseline`
 it makes exactly those differences known in later runs. → G: Triage
 
-### 9. Show the check can fail
+#### 9. Show the check can fail
 A clean run proves little on its own: the domain may miss the inputs, or
 `observe` the fields, where code and model would part.
 - Break the model in one place where it currently **passes** (behind a flag)
@@ -191,16 +201,42 @@ A clean run proves little on its own: the domain may miss the inputs, or
 - Classify every survivor by its reach diagnosis: not reached (widen the
   domain or add an operation that reaches that state, guarded by a
   precondition; or unreachable through this interface), reached but unseen
-  (add the input, the observed field, or tighten the judge), reach unknown
+  (add the input, the observed field, or tighten a judge), reach unknown
   (read the line: load-time code can still be a real gap), or equivalent
   (say why). A surviving realistic bug matters most. A `fixes-known` mutant
   may be the fix for a known bug: read it.
+- Once the specification runs as a judge (step 10), rerun the patches with
+  the judge alone (`--semantics ""`): it shows which bugs the specification
+  catches and which only the model does (bugs on unspecified inputs).
 → G: Mutation testing
 
-### 10. Report
+### Part 3. Does the code meet the specification?
+
+#### 10. Prove the specification
+State each rule as a theorem about the model, citing the rule, and prove it;
+with model variants, for each variant. The theorem's hypotheses are what the
+docs state or clearly imply (record each implied one as a question); the
+strict reading (ground rule 6) applies to the claim, not to them. They are
+hypotheses, not preconditions: the check still covers those inputs. A theorem that does not go
+through is a result (ground rule 2): write the counterexample as a Lean
+`example` or theorem (`¬ claim`), reproduce it on the real code (a domain
+case or a test), and report it (ground rule 3). A decidable rule also runs
+as a judge on the code's answers (`Smh.serveSpec`; `Smh.serveJudgeExcept`
+when some answers may be errors: specified failures, or unspecified inputs
+that raise), so it is checked on every
+case, not only proved about the model; add it to the config and check again.
+A **judge rejection** is the code breaking a rule (report it, as for a
+failed theorem) unless the judge misstates the rule or the setup is wrong.
+When the code changes, the model follows it (the trace names what to
+re-read) and the theorems are proved again: one that held before and fails
+now is a regression.
+→ G: Proving the specification
+
+#### 11. Report
 Lead with what the user most needs to know: "all agree" is not the headline if
 the implementations disagree with each other. Include:
-- the unit, and where the model and configs are;
+- the unit, and where the model and configs are; a translation tool used
+  (name, version, options), and which parts were generated or written by hand;
 - with several units: what the unit takes from the shared model, what it
   added there, its refinement (proved or not), and what `smh model status
   --check` still reports;

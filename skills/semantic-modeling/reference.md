@@ -171,10 +171,11 @@ the first case left unanswered, and stops everything the subject started.
 from `1`, a missing field differs from `null`, `1` equals `1.0`; numbers
 within a field's `tolerance`; a non-finite double equals its string form
 (`NaN` and `"NaN"`); -0.0 equals 0 unless the field is in `signedZero`. Two
-`error` answers agree unless `compareErrors` is set. When the specification
-names the exception (ValueError, not OverflowError), have probes and model
-report the class name only and set `compareErrors`; otherwise a wrong
-exception class goes unnoticed.
+`error` answers agree unless `compareErrors` is set. Have probes and model
+report the class name only and set `compareErrors`: the model follows the
+code, so a different exception class (ValueError, not OverflowError) is a
+mismatch whether or not the docs name it; otherwise it goes unnoticed. Leave
+it off only when implementations name their errors differently by design.
 
 ## Baseline
 
@@ -329,7 +330,7 @@ for line in sys.stdin:
                 out.append({"value": thing.close()})
         except Exception as e:            # a step may fail as specified; record it and go on
             out.append({"error": type(e).__name__})
-    print(json.dumps({"id": case["id"], "output": {"steps": out}}))
+    print(json.dumps({"id": case["id"], "output": {"steps": out}}), flush=True)
 ```
 
 ### For one call (Python)
@@ -342,13 +343,14 @@ for line in sys.stdin:
     case = json.loads(line)
     i = case["input"]
     try:
-        result = thing(i["a"], i["b"])
+        kwargs = {"b": i["b"]} if i["b"] is not None else {}   # null: use the default
+        result = thing(i["a"], **kwargs)
         answer = {"id": case["id"], "output": {"result": result}}
     except Exception as e:            # the code failed on this input
         # The class only: with "compareErrors": true it is compared with the
         # model's, and messages differ between implementations.
         answer = {"id": case["id"], "error": type(e).__name__}
-    print(json.dumps(answer))
+    print(json.dumps(answer), flush=True)   # so a timeout names the case that hangs
 ```
 
 ### For one call (TypeScript)
@@ -580,7 +582,8 @@ The workflow in `SKILL.md` points here as "→ G: section".
 ## G: Rules
 
 The rules are the specification. The model is not written from them (it is
-written from the code); the theorems and judges are.
+written from the code); the theorems and judges are (G: Proving the
+specification).
 
 - Number the rules (R1, R2, ...) so theorems, judges and the report can cite
   them. Every rule names its source: a doc page and section, a test, a
@@ -597,10 +600,6 @@ written from the code); the theorems and judges are.
   what the authors promised.
 - The docs are silent on a behavior: it is not specified. List it as a
   question; the user's answer becomes a rule whose source is that answer.
-- A theorem must state the rule independently of how the model computes it
-  ("for every input with P, the output has Q"), not unfold the definition: a
-  theorem proved by `rfl` or a single `simp` of the definition usually
-  restates the model and checks nothing. Typed intermediate forms help.
 
 ## G: Domains
 
@@ -618,6 +617,10 @@ written from the code); the theorems and judges are.
   text (paths, CSV, URLs, commands) give an `alphabet` with the separators,
   two or more distinct names (to tell which one an operation acted on), and
   the boundary characters you want: an alphabet replaces the built-in ones.
+- **Optional parameters** are `optional` fields, and the probe leaves the
+  argument out when the field is `null` (Probe templates), so the default
+  values are checked: a probe that always passes every argument never runs
+  them, and a changed default survives mutation.
 - **Binary data** travels as JSON: a base64 string or a list of byte values
   (`{"list": {"of": {"int": [0, 255]}}}`, which shrinks well), decoded by the
   probe and the model alike.
@@ -708,30 +711,73 @@ written from the code); the theorems and judges are.
   is specified (an error, an exception), check that separately, without the
   precondition, with the model answering `error` for invalid inputs.
 
-## G: Several implementations
+## G: Translation tools
 
-- One implementation may expose more than the others (a constant like
-  itoa's `MAX_STR_LEN`, an extra method): put the shared fields in the main
-  config's `observe`, and check the extra ones for that implementation alone
-  with `--only NAME --observe shared,extra` (on `check` and `mutate`).
-- Ports, reimplementations, versions: write the model from one (the user's
-  choice) and check all against it. Show
-  for each difference how many cases differ and the smallest examples, even
-  when each implementation documents its own behavior.
-- The model check gives each one's differences from the model. To count how
-  they differ from each other, run one probe as the model, comparing every
-  field they output (a judged field is not in `observe`):
-  `smh check smh.json --only node --semantics "python3 probe_python.py" --observe steps,lists`.
-- Variants: give the model a command-line argument
-  (`def main (args : List String) : IO Unit`) and select it with
-  `--semantics "lean/.lake/build/bin/my-model python"`; `--domain` swaps the
-  domain file. No need for a config per variant.
-- When the strict model fails everywhere and you cannot ask, the labeled
-  variant (ground rule 7) is also what you break when showing the check can
-  fail.
+Before writing the model by hand, look for a tool that translates code in
+the unit's language into Lean. Use it when it passes the trial below;
+otherwise translate by hand. A tool's output is a **first draft of the
+model**, never an accurate model: every tool simplifies the language's
+semantics somewhere (an integer for a JavaScript number, an exception
+treated as unreachable), and only `smh check` against the real code shows
+where. Everything the workflow says about the model applies to a
+generated model unchanged.
+
+**Find candidates.** Start from the table below, and always run one quick
+online search as well (the field moves fast, and a recent "none known" can
+already be stale); tell the user what you found so the table can be
+updated. A candidate you cannot try here (installing is not allowed, it
+needs a download the user has not approved) is recorded as "found, not
+tried: <reason>", and you translate by hand.
+
+| Language | Tool | Output | Last checked | Notes |
+|---|---|---|---|---|
+| Rust | Aeneas (with Charon) | Lean | 2026-11, not tried | safe Rust subset; a functional translation of borrows |
+| Rust | hax | F*, Rocq, Lean | 2026-11, not tried | confirm that the Lean backend is usable |
+| TypeScript | LemmaScript (`lsc gen --backend=lean`) | Lean, Dafny | 2026-11, docs read | `//@` contracts in the source; `number` becomes an integer by default, `throw` is unreachable, no `await`; Lean backend pins Lean 4.34 |
+| Python | lp2 (PyPI), PastaLean (paper) | Lean | 2026-11, found by search, not tried | |
+| JavaScript, C | none known that outputs Lean | | 2026-11 | C tools mostly target Rocq or Isabelle (usable only for comparison) |
+
+**Trial on this unit, not on the tool's docs.** It is usable only if all
+of these hold:
+
+1. It outputs **Lean that computes**: the generated definitions can run
+   under `Smh.serve` (no `partial`, `implemented_by`, axioms or
+   noncomputable definitions in what runs). Output in another prover cannot
+   be checked, refined or proved about here; at most it is a second
+   opinion.
+2. Its Lean version builds alongside the `Smh` library and the shared
+   model, or the output builds on ours.
+3. It covers the language features this unit uses (exceptions, floats,
+   async, classes, mutation through aliases). Coverage of part of the unit
+   is fine: translate the rest by hand, and say which parts are which.
+4. Its documented simplifications are known: each one becomes a
+   precondition, a domain bound, or a "not covered" line in the report,
+   and the check confirms it.
+5. It installs on macOS and Linux, is maintained, and its license allows
+   the use.
+6. The generated model builds, and `smh check` against the real code ends
+   with every difference classified (G: Triage).
+
+**Working with generated code.**
+- Do not edit generated files. Put the probe's JSON instances, the
+  `Smh.serve` entry point, the theorems and the refinement in your own
+  files that import them; to fix a translation error, wrap or replace the
+  definition in your own file and say why.
+- The generated types rarely match the shared model's: tie them with a
+  refinement (G: Shared model) rather than rewriting the output.
+- Trace the generated model to the source as usual, and record the tool and
+  its version in the trace entry's `semantics` text. When the code changes,
+  regenerate, then rerun the check, the proofs and the refinement before
+  `smh trace pin --force`.
+- Report the tool, its version, its options, what it generated and what
+  you wrote by hand.
 
 ## G: Lean models
 
+- Write the model from the code: its order of checks, early returns, error
+  paths and limits, so a reader can hold each definition against its span
+  (`smh trace view`). Keep it total and typed rather than a transliteration
+  of mutable code: a fold for a loop, a `match` for a switch.
 - The definition you prove theorems about must be the one `main` serves; do
   not use `@[implemented_by]`, `@[extern]` or `partial` in the model.
 - Lean's `Nat`/`Int` never overflow: for fixed-width code use
@@ -742,27 +788,9 @@ written from the code); the theorems and judges are.
   subnormals and overflow as IEEE 754), as in `examples/variance/lean`. Read
   and write doubles as `Smh.F64`. `Rat` is in Lean core (with `Rat.floor`,
   `Rat.ceil`).
-- Concrete examples in theorems (`toOrdinal 1 1 1 = 1`, a date's weekday, a
-  rounding) usually need `decide +kernel`: plain `decide` and `rfl` get stuck
-  on ordinary `Int`, `List` and `Rat` computations, not only on doubles. A
-  long tuple may have no `Decidable` equality instance; compare `List`s.
-  `Except` has none either: state examples on `(f i).toOption`.
-- Several correct answers, or a spec saying what an answer must satisfy: write
-  a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
-  `Smh.serveJudge` for reasons. Unique answers go in `observe` against
-  `semantics`, the rest to the judge; a config needs at least one. The judge
-  receives the implementation's whole output, including fields not in
-  `observe`; the semantic model only has to output the observed fields.
-- A layout the governing standard leaves open (`1.0` vs `1` vs `1e0`, the
-  order of a set): the model gives the layout its code produces; the judge
-  (the specification) accepts exactly the forms the standard allows, which is
-  the strict reading of ground rule 6; then count how the implementations
-  differ in layout (G: Several implementations).
-- Write the model from the code: its order of checks, early returns, error
-  paths and limits, so a reader can hold each definition against its span
-  (`smh trace view`). Keep it total and typed rather than a transliteration
-  of mutable code: a fold for a loop, a `match` for a switch.
-- Specified failures in judge mode: `Smh.serveJudgeExcept` (Lean templates).
+- Serve it with `Smh.serve` (`Smh.serveExcept` when the code's answer can be
+  a failure) and derive the JSON instances; Lean templates has the details
+  (unions, optional fields, doubles as `Smh.F64`).
 - Preconditions: `Smh.servePrecondition`, with `Smh.firstForbidden init
   allowed next steps` for a state machine (`examples/ringbuffer/lean`).
 - `Smh` uses Lean core only: no Mathlib (no `tauto`, `aesop`); `simp`,
@@ -857,6 +885,28 @@ across units can even be stated.
 - Changing a shared type changes every unit that uses it: rebuild them all
   (a loop over the units' `lake build`) and rerun their checks.
 
+## G: Several implementations
+
+- One implementation may expose more than the others (a constant like
+  itoa's `MAX_STR_LEN`, an extra method): put the shared fields in the main
+  config's `observe`, and check the extra ones for that implementation alone
+  with `--only NAME --observe shared,extra` (on `check` and `mutate`).
+- Ports, reimplementations, versions: write the model from one (the user's
+  choice) and check all against it. Show
+  for each difference how many cases differ and the smallest examples, even
+  when each implementation documents its own behavior.
+- The model check gives each one's differences from the model. To count how
+  they differ from each other, run one probe as the model, comparing every
+  field they output (a judged field is not in `observe`):
+  `smh check smh.json --only node --semantics "python3 probe_python.py" --observe steps,lists`.
+- Variants: give the model a command-line argument
+  (`def main (args : List String) : IO Unit`) and select it with
+  `--semantics "lean/.lake/build/bin/my-model python"`; `--domain` swaps the
+  domain file. No need for a config per variant.
+- When the strict model fails everywhere and you cannot ask, the labeled
+  variant (ground rule 7) is also what you break when showing the check can
+  fail.
+
 ## G: Tracing
 
 - `trace.json` is a list of entries, one per model definition:
@@ -891,11 +941,14 @@ across units can even be stated.
 - Code with no source on disk (built-ins, compiled dependencies): pin a
   snapshot (`fn.toString()` in JavaScript, `inspect.getsource(fn)` in Python)
   or a version string, and say that changes elsewhere will not be detected.
-- A model written from a document: name the document and its version. To pin
-  it, save the parts you used as a text file (a snapshot) and trace its lines.
+- The rules: name the document and its version. To pin it, save the parts
+  you used as a text file (a snapshot) and trace its lines; when a verbatim
+  copy is not possible (copyright, a page read only in summary), trace
+  `RULES.md` with each rule's source URL, version and the date it was read.
 - `smh trace view` writes `trace.html` (or `--out FILE`): each span next to the
   Lean declarations written from it and the theorems that mention them. An
-  entry finds them by `"model": ["name", ...]`, else by names in `semantics`
+  entry finds them by `"model": ["name", ...]` (bare or with its namespace),
+  else by names in `semantics`
   that the model declares, else by rule identifiers there (`R4`, `R1-R3`) in
   the declarations' text. Give `"model"` when the `semantics` text names no
   declaration; `view` lists the entries with none. Lean files: `lean/` next
@@ -963,8 +1016,9 @@ across units can even be stated.
      implementations: rerun it with one of them as `--semantics` and
      `--observe` widened, and say which oracle killed it;
    - reach unknown: the line runs when the code loads (a definition, a class
-     attribute, a module constant), or no probe could be inserted; read it
-     and decide. These can be real gaps: a deleted `__radd__ = __add__`
+     attribute, a module constant, a default argument value), or no probe
+     could be inserted; read it and decide. A changed default that survives
+     usually means the probe always passes that argument (G: Domains). These can be real gaps: a deleted `__radd__ = __add__`
      surviving means `td + date` is never checked;
    - equivalent: say why, or name what the harness cannot observe (a memory
      error in C: a limit of the check, not a pass).
@@ -973,3 +1027,55 @@ across units can even be stated.
    (deleted assignments raising `NameError`) survive: compare the error class.
    Report both scores and every survivor; a surviving realistic bug matters
    more than a generated one.
+
+## G: Proving the specification
+
+The theorems and judges are the specification, written from the rules
+(G: Rules); they are about the model, and say something about the code only
+as far as the check has shown the model accurate.
+
+- A theorem must state the rule independently of how the model computes it
+  ("for every input with P, the output has Q"), not unfold the definition: a
+  theorem proved by `rfl` or a single `simp` of the definition usually
+  restates the model and checks nothing. Typed intermediate forms help.
+  The exception: a documented claim that is the code's structure ("equivalent
+  to `a.insert(bisect_left(a, x), x)`") is expected to hold by definition;
+  say so in the report.
+- Cite the rule in a comment on each theorem (`-- R4`), so the report and
+  `smh trace view` can tie them together.
+- A theorem that does not go through: first make sure the proof, not the
+  claim, is what is stuck. Then look for a counterexample: write it as a Lean
+  `example` or theorem stating `¬ claim` for concrete values, run the same
+  input through the real code (a case in an enum domain, or a test), and
+  report the rule, its source, the Lean counterexample and the code's answer.
+  Never weaken the claim, add a hypothesis the docs do not state, or change
+  the model to make it provable (ground rule 2).
+- Inputs the docs leave undefined are hypotheses of the theorem, not
+  preconditions of the check: the model still answers them as the code does.
+- A model with variants (G: Several implementations): prove each theorem for
+  each variant, and report the ones that fail per variant.
+- Concrete examples in theorems (`toOrdinal 1 1 1 = 1`, a date's weekday, a
+  rounding) usually need `decide +kernel`: plain `decide` and `rfl` get stuck
+  on ordinary `Int`, `List` and `Rat` computations, not only on doubles. A
+  long tuple may have no `Decidable` equality instance; compare `List`s.
+  `Except` has none either: state examples on `(f i).toOption`. Definitions
+  by well-founded recursion (`termination_by`) do not reduce in the kernel:
+  unfold them with `rw [f]` and `simp`.
+- Several correct answers, or a spec saying what an answer must satisfy: write
+  a decidable `Spec` and serve it as a judge (`Smh.serveSpec`), or
+  `Smh.serveJudge` for reasons. Unique answers go in `observe` against
+  `semantics`, the rest to the judge; a config needs at least one. The judge
+  receives the implementation's whole output, including fields not in
+  `observe`; the semantic model only has to output the observed fields.
+- Answers that may be errors: `Smh.serveJudgeExcept` (Lean templates), both
+  for specified failures (check the exception class) and for inputs outside
+  the rules' hypotheses, which may raise and must be accepted.
+  `Smh.serveSpec` and `Smh.serveJudge` reject every error.
+- A layout the governing standard leaves open (`1.0` vs `1` vs `1e0`, the
+  order of a set): the model gives the layout its code produces; the judge
+  (the specification) accepts exactly the forms the standard allows, which is
+  the strict reading of ground rule 6; then count how the implementations
+  differ in layout (G: Several implementations).
+- A judge rejection is the code breaking a rule (report it as for a failed
+  theorem), unless the judge misstates the rule or the setup is wrong.
+- `sorry` is fine while drafting; list every theorem that still has one.

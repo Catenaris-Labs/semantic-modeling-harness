@@ -158,8 +158,6 @@ def types(path: str) -> List[Dict[str, Any]]:
     return out
 
 
-_NS_OPEN = re.compile(r"^\s*(namespace|section)\b[ \t]*([\w.']*)")
-_NS_END = re.compile(r"^\s*end\b[ \t]*([\w.']*)\s*$")
 _REFINES = re.compile(r"(?<![\w.])(?:Smh\.)(Fn)?Refinement\b")
 _REFINES_OPEN = re.compile(r"(?<![\w.])(?:Smh\.)?(Fn)?Refinement\b")
 _OPEN_SMH = re.compile(r"^\s*open\b[^\n]*(?<![\w.])Smh\b", re.M)
@@ -167,16 +165,7 @@ _OPEN_SMH = re.compile(r"^\s*open\b[^\n]*(?<![\w.])Smh\b", re.M)
 
 def _namespaces(lines: List[str]) -> List[str]:
     """The namespace each line is in."""
-    stack: List[Tuple[str, str]] = []
-    out = []
-    for line in lines:
-        out.append(".".join(n for k, n in stack if k == "namespace" and n))
-        m = _NS_OPEN.match(line)
-        if m:
-            stack.append((m.group(1), m.group(2)))
-        elif _NS_END.match(line) and stack:
-            stack.pop()
-    return out
+    return view_mod.namespaces(lines)
 
 
 def module_name(path: str, package_dir: str) -> str:
