@@ -579,22 +579,28 @@ The workflow in `SKILL.md` points here as "→ G: section".
 
 ## G: Rules
 
-- Number the rules (R1, R2, ...) so the model, the triage and the report can
-  cite them. Add a rule from reading the code only when docs or tests support
-  it.
+The rules are the specification. The model is not written from them (it is
+written from the code); the theorems and judges are.
+
+- Number the rules (R1, R2, ...) so theorems, judges and the report can cite
+  them. Every rule names its source: a doc page and section, a test, a
+  standard's clause. A rule read off the code under test is not
+  specification: it says what the code does, which the model already says.
 - If the docs or the standard cannot be read (offline, none exist), say so,
   write the rules from what you know, mark which rest on memory, and treat
   them as less certain in the report. Docstrings and comments in the code
-  are documentation too: read them before the code itself, cite them, and
-  note that they are the authors' own claims, not an outside specification.
+  are documentation too: cite them, and note that they are the authors' own
+  claims, not an outside specification.
 - Thin docs (a README example and a few doc comments) leave rules resting on
   common conventions: decimal notation, Array semantics, ISO 8601. Name the
   convention as the source of each such rule, so a reader can tell it from
   what the authors promised.
-- For a small function the model may end up shaped like the code anyway. That
-  is acceptable when the rules came from the docs; the defense is then typed
-  intermediate forms and theorems that state the rules independently of how
-  they are computed.
+- The docs are silent on a behavior: it is not specified. List it as a
+  question; the user's answer becomes a rule whose source is that answer.
+- A theorem must state the rule independently of how the model computes it
+  ("for every input with P, the output has Q"), not unfold the definition: a
+  theorem proved by `rfl` or a single `simp` of the definition usually
+  restates the model and checks nothing. Typed intermediate forms help.
 
 ## G: Domains
 
@@ -692,12 +698,12 @@ The workflow in `SKILL.md` points here as "→ G: section".
   invalid steps: both hide what the specification says.
 - Watch the `precondition:` line smh prints; if most inputs are invalid,
   reshape the domain.
-- Undefined or answered? When the docs are silent on an edge (`hi < lo`, a
-  negative `hi`), guessing strict (ground rule 6) means giving it an answer
-  and reporting the implementations that differ, with the question for the
-  user. Use a precondition when the docs call the input invalid or say the
-  result is unspecified, or when an answer would only restate one
-  implementation's accident.
+- Undefined in the docs is not invalid for the model. When the docs are
+  silent on an edge (`hi < lo`, a negative `hi`), the model still gives the
+  code's answer and the check still covers it; the question goes to the user
+  (G: Rules). Use a precondition only for inputs the code cannot be given:
+  undefined behavior (a C read past the end), a call its types forbid, a
+  state no operation sequence reaches.
 - What the code does on invalid input is a separate question. If rejecting it
   is specified (an error, an exception), check that separately, without the
   precondition, with the model answering `error` for invalid inputs.
@@ -708,7 +714,8 @@ The workflow in `SKILL.md` points here as "→ G: section".
   itoa's `MAX_STR_LEN`, an extra method): put the shared fields in the main
   config's `observe`, and check the extra ones for that implementation alone
   with `--only NAME --observe shared,extra` (on `check` and `mutate`).
-- Ports, reimplementations, versions: check all against one model first. Show
+- Ports, reimplementations, versions: write the model from one (the user's
+  choice) and check all against it. Show
   for each difference how many cases differ and the smallest examples, even
   when each implementation documents its own behavior.
 - The model check gives each one's differences from the model. To count how
@@ -747,10 +754,14 @@ The workflow in `SKILL.md` points here as "→ G: section".
   receives the implementation's whole output, including fields not in
   `observe`; the semantic model only has to output the observed fields.
 - A layout the governing standard leaves open (`1.0` vs `1` vs `1e0`, the
-  order of a set): the judge accepts exactly the forms the standard allows,
-  which is the strict reading of ground rule 6; then count how the
-  implementations differ in layout (G: Several implementations). Fixing one
-  implementation's layout in the model is a variant, not the main check.
+  order of a set): the model gives the layout its code produces; the judge
+  (the specification) accepts exactly the forms the standard allows, which is
+  the strict reading of ground rule 6; then count how the implementations
+  differ in layout (G: Several implementations).
+- Write the model from the code: its order of checks, early returns, error
+  paths and limits, so a reader can hold each definition against its span
+  (`smh trace view`). Keep it total and typed rather than a transliteration
+  of mutable code: a fold for a loop, a `match` for a switch.
 - Specified failures in judge mode: `Smh.serveJudgeExcept` (Lean templates).
 - Preconditions: `Smh.servePrecondition`, with `Smh.firstForbidden init
   allowed next steps` for a state machine (`examples/ringbuffer/lean`).
@@ -819,15 +830,18 @@ across units can even be stated.
   (`observe state event`: what is seen of the event in the state it arrived
   in; the state after it is `machine.step state event`). Use a config with
   `"cases"` (Config). Record IDs the system allocates as symbols the events
-  name, not as values the model must guess. A mismatch is triaged like any
-  other: the system (a bug), the shared model, or the recording. With the
+  name, not as values the model must guess. A mismatch means the shared
+  model misreads the system (fix it, citing the code) or the recording is
+  wrong. Bugs come from the specification: a documented claim stated as a
+  theorem about the shared machine that fails, with a recorded run that
+  reproduces the counterexample. With the
   units refining the machine, an agreeing run agrees with each unit's
   projection too (`Refinement.run`).
-- **When the refinement does not go through**, one of the two models is
-  wrong about the other: the unit sees an event the shared machine does not
-  have, or the projection loses state the unit depends on. Fix the shared
-  model (with evidence, ground rule 2) or the projection; never weaken the
-  unit's model to make the proof easier.
+- **When the refinement does not go through**, one of the two models misreads
+  the code: the unit sees an event the shared machine does not have, or the
+  projection loses state the unit depends on. Fix the one that misreads it,
+  citing the code (ground rule 2), or the projection; never change a model
+  just to make the proof easier.
 - The refinement must be a public, named definition whose type is written
   `Smh.Refinement ...` / `Smh.FnRefinement ...` (`Refinement ...` after
   `open Smh`) so `status` finds it. `status --check` builds each unit and
@@ -858,16 +872,17 @@ across units can even be stated.
   otherwise.
 - After the code changes: `smh trace check`. MOVED spans only shifted (run
   `pin` to record the new lines). For each DRIFT span, re-read the code
-  against the model's rules, fix the model or the span's `lines`, rerun the
-  check, and only then `smh trace pin --force`. The same goes for a span
+  against the model, fix the model (or the span's `lines`), rerun the check
+  and the proofs, and only then `smh trace pin --force`. The same goes for a span
   whose `lines` you corrected after pinning (an off-by-one): fix `lines`,
   check the first and last lines `pin` prints, and pin with `--force`. smh
   suggests new lines when it finds the span's pinned first and last lines
   elsewhere in the file; a rewrite leaves no such trace, so find each
   definition by reading.
-- A new version of the code does not change the model by itself: the rules
-  come from the docs. Change the model only where the documented behavior
-  changed, and record differences between versions as results.
+- A new version of the code changes the model where the code changed: the
+  model follows the code. The specification changes only with the docs.
+  Re-prove the theorems: one that held before and fails now is a regression
+  to report, never a reason to weaken the claim.
 - "The model matches it again" means: the check passes, with `--baseline`
   for known, classified differences, and every new difference classified.
 - Trace the module's public surface too (its exports, the constructor), not
@@ -895,8 +910,9 @@ across units can even be stated.
   integer overflow, string length in code points vs UTF-16 units vs bytes,
   unordered collections, time and randomness.
 - Exhaustive runs are not shrunk and print only a few counterexamples. Write a
-  script over `report.json` that assigns every mismatch to one numbered rule
-  or to "unexplained"; report the counts per rule, the smallest example of
+  script over `report.json` that assigns every mismatch to one cause (a model
+  definition with the code line it misreads, the probe, the domain) or to
+  "unexplained"; report the counts per cause, the smallest example of
   each, and zero unexplained. That script is analysis, so it may contain
   logic.
 - Once everything is classified, save the report and pass it as `--baseline`
@@ -911,7 +927,8 @@ across units can even be stated.
 
 ## G: Mutation testing
 
-1. **A wrong variant.** Break one rule in a model that currently passes for
+1. **A wrong variant.** Break the model in one place (a condition, a case)
+   where it currently passes for
    that implementation (behind a flag) and confirm the check fails; report
    how many cases. If it still passes, the domain or `observe` is too weak.
    Run it with `--show 1` and without `--report`: it fails on many cases, and

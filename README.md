@@ -14,14 +14,14 @@ Formal proofs about code usually start with semantic modeling: you write the cod
 
 This tool covers the step in between. It gives the same inputs to the semantic model and to the real code and compares the results. Every input where they disagree is listed, and each one is a concrete counterexample.
 
-Two separate questions decide whether the proofs carry over to the code:
+The documentation is the specification; the Lean model is the code. Two separate questions decide what the proofs say about the code:
 
 | | Compares | Settled by |
 |---|---|---|
-| Is the model **correct**? | the model with the intended behavior (docs, standards) | rules written from the docs, triage of every counterexample, theorems |
 | Is the model **accurate**? | the model with the code | `smh check`, whose strength `smh mutate` measures |
+| Does the code meet its **specification**? | the model with the documentation | each documented claim, with its source, as a Lean theorem about the model; a claim that fails has a counterexample to reproduce on the code |
 
-`smh` answers the second, and its workflow (the agent skill) keeps the first honest: a mismatch is never fixed by bending the model to the code without evidence.
+`smh` answers the first, and the proofs answer the second only as far as the first holds. The workflow (the agent skill) keeps the two apart: the model is written from the code, bugs included, and the specification from the documentation, never from the code. A mismatch is fixed in the model, citing the code; a claim is never weakened to make it provable.
 
 ## Why it is not tied to a language
 
@@ -424,7 +424,7 @@ On the Lean side, `Smh.serveMachine m observe` serves a shared machine: it repla
 
 ## Writing semantic models with an agent
 
-`skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, and triage each counterexample as a bug in the code, in the model, or in the setup. It insists that the model is written from the intended behavior rather than copied from the code, and that the model is never changed just to make a mismatch go away.
+`skills/semantic-modeling/` is an agent skill (`SKILL.md` and `reference.md`) for writing semantic models with this harness: how to scope a unit, describe its domain, write probes, write the model in Lean, trace it to the source, state the documentation's claims as theorems about the model, and triage each counterexample: a check mismatch is a misreading in the model or a fault in the setup, a theorem that fails is a bug in the code (or a question for its authors). It insists that the model is written from the code and the specification from the documentation, and that a claim is never weakened to make it provable.
 
 The repository is also a Claude Code plugin, and its own marketplace. Installing it brings the skill and puts `smh` (`bin/smh`, which needs only `python3`) on the PATH of Claude's shell:
 
