@@ -26,23 +26,23 @@ The documentation is the specification; the Lean model is the code. Two separate
 What smh does, from the code to a semantic model shown accurate:
 
 ```mermaid
-flowchart TD
+flowchart LR
   code[/"Code under test"/]
-  tool{"Is there an existing<br/>code-to-Lean<br/>translation tool?"}
-  model["Lean model of the code"]
-  check{{"smh check<br/>same inputs to model and code"}}
-  mutate{{"smh mutate<br/>plant bugs in the code"}}
-  acc(["The model is accurate"])
+  tool{"Existing<br/>code-to-Lean<br/>tool?"}
+  model["Lean model<br/>of the code"]
+  check{{"smh check<br/>model vs. code"}}
+  mutate{{"smh mutate<br/>plant bugs"}}
+  acc(["Model is<br/>accurate"])
 
   code --> tool
-  tool -- "yes: start from its draft" --> model
-  tool -- "no: write it by hand" --> model
+  tool -- "yes: its draft" --> model
+  tool -- "no: by hand" --> model
   model --> check
   code -- "through a probe" --> check
-  check -. "they differ:<br/>fix the model" .-> model
+  check -. "differ:<br/>fix model" .-> model
   check -- "all agree" --> mutate
-  mutate -. "a bug got through:<br/>widen the inputs" .-> check
-  mutate -- "every bug caught" --> acc
+  mutate -. "bug got through:<br/>widen inputs" .-> check
+  mutate -- "all caught" --> acc
 
   classDef input fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef decide fill:#fef3c7,stroke:#d97706,color:#78350f

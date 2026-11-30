@@ -26,23 +26,23 @@
 smh 负责的流程：从代码出发，得到一个被证实准确的语义模型。
 
 ```mermaid
-flowchart TD
+flowchart LR
   code[/"被测代码"/]
-  tool{"有没有现成的<br/>代码到 Lean<br/>翻译工具？"}
-  model["代码的 Lean 模型"]
-  check{{"smh check<br/>同样的输入给模型和代码"}}
+  tool{"有现成的<br/>翻译工具？"}
+  model["代码的<br/>Lean 模型"]
+  check{{"smh check<br/>模型和代码对比"}}
   mutate{{"smh mutate<br/>往代码里埋 bug"}}
   acc(["模型准确"])
 
   code --> tool
-  tool -- "有：从它的初稿开始" --> model
+  tool -- "有：用初稿" --> model
   tool -- "没有：手写" --> model
   model --> check
   code -- "通过 probe" --> check
   check -. "不一致：<br/>修模型" .-> model
   check -- "全部一致" --> mutate
   mutate -. "有 bug 漏掉：<br/>扩大输入" .-> check
-  mutate -- "bug 全被发现" --> acc
+  mutate -- "全被发现" --> acc
 
   classDef input fill:#f1f5f9,stroke:#64748b,color:#0f172a
   classDef decide fill:#fef3c7,stroke:#d97706,color:#78350f
