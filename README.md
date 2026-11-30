@@ -23,6 +23,44 @@ The documentation is the specification; the Lean model is the code. Two separate
 
 `smh` answers the first, and the proofs answer the second only as far as the first holds. The workflow (the agent skill) keeps the two apart: the model is written from the code, bugs included, and the specification from the documentation, never from the code. A mismatch is fixed in the model, citing the code; a claim is never weakened to make it provable.
 
+What smh does, from the code to a semantic model shown accurate:
+
+```mermaid
+flowchart TD
+  code[/"Code under test"/]
+  tool{"Is there an existing<br/>code-to-Lean<br/>translation tool?"}
+  model["Lean model of the code"]
+  check{{"smh check<br/>same inputs to model and code"}}
+  mutate{{"smh mutate<br/>plant bugs in the code"}}
+  acc(["The model is accurate"])
+
+  code --> tool
+  tool -- "yes: start from its draft" --> model
+  tool -- "no: write it by hand" --> model
+  model --> check
+  code -- "through a probe" --> check
+  check -. "they differ:<br/>fix the model" .-> model
+  check -- "all agree" --> mutate
+  mutate -. "a bug got through:<br/>widen the inputs" .-> check
+  mutate -- "every bug caught" --> acc
+
+  classDef input fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef decide fill:#fef3c7,stroke:#d97706,color:#78350f
+  classDef model fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef cmd fill:#ffffff,stroke:#16a34a,stroke-width:2px,color:#14532d
+  classDef good fill:#16a34a,stroke:#15803d,color:#ffffff
+  class code input
+  class tool decide
+  class model model
+  class check,mutate cmd
+  class acc good
+```
+
+- **Write the model.** Read the code and write in Lean what it does, bugs included. When an existing code-to-Lean translation tool fits the code, start from its draft.
+- **`smh check`** gives the same inputs to the model and to the real code (through a small probe that calls it) and lists every input where they differ. A difference means the model misreads the code: fix the model and check again.
+- **`smh mutate`** plants bugs in the code and runs the check again. A bug that gets through shows inputs or outputs the check does not look at yet: widen them and check again.
+- When every bug is caught, the model is accurate. What it is used for next, such as proving the documentation's claims about it in Lean, is outside smh.
+
 ## Why it is not tied to a language
 
 The tool talks to everything it checks in a single format: one JSON object per line.

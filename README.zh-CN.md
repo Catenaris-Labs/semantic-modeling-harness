@@ -23,6 +23,44 @@
 
 `smh` 回答第一个问题；第二个问题由证明回答，但只在第一个问题成立的范围内才算数。工作流程（agent skill）让两层分开：模型照着代码写，连 bug 一起写进去；规格照着文档写，绝不从代码里读。检查出的不一致在模型里修，并注明依据的代码；声明不能为了好证而削弱。
 
+smh 负责的流程：从代码出发，得到一个被证实准确的语义模型。
+
+```mermaid
+flowchart TD
+  code[/"被测代码"/]
+  tool{"有没有现成的<br/>代码到 Lean<br/>翻译工具？"}
+  model["代码的 Lean 模型"]
+  check{{"smh check<br/>同样的输入给模型和代码"}}
+  mutate{{"smh mutate<br/>往代码里埋 bug"}}
+  acc(["模型准确"])
+
+  code --> tool
+  tool -- "有：从它的初稿开始" --> model
+  tool -- "没有：手写" --> model
+  model --> check
+  code -- "通过 probe" --> check
+  check -. "不一致：<br/>修模型" .-> model
+  check -- "全部一致" --> mutate
+  mutate -. "有 bug 漏掉：<br/>扩大输入" .-> check
+  mutate -- "bug 全被发现" --> acc
+
+  classDef input fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef decide fill:#fef3c7,stroke:#d97706,color:#78350f
+  classDef model fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef cmd fill:#ffffff,stroke:#16a34a,stroke-width:2px,color:#14532d
+  classDef good fill:#16a34a,stroke:#15803d,color:#ffffff
+  class code input
+  class tool decide
+  class model model
+  class check,mutate cmd
+  class acc good
+```
+
+- **写模型。** 读代码，用 Lean 写出它做了什么，连 bug 一起写进去。如果有现成的、合用的代码到 Lean 翻译工具，就从它的初稿开始。
+- **`smh check`** 把同样的输入分别交给模型和真实代码（代码通过一个调用它的小 probe 接入），列出所有结果不一致的输入。不一致说明模型读错了代码：修模型，再检查。
+- **`smh mutate`** 往代码里埋 bug，再跑一遍检查。有 bug 漏掉，说明检查还没覆盖到某些输入或输出：扩大它们，再检查。
+- 埋的 bug 全部被发现，模型就是准确的。之后拿模型做什么（比如在 Lean 里证明文档中的声明）不归 smh 管。
+
 ## 为什么不绑定语言
 
 工具和被测代码之间只通过一种格式交流：每行一个 JSON。
