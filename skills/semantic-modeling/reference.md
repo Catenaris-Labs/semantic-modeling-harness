@@ -6,14 +6,14 @@ As a Claude Code plugin (skill and `smh` together; `smh` is then on the PATH
 of the Bash tool):
 
 ```
-/plugin marketplace add VeriInfra-Lab/semantic-modeling-harness
+/plugin marketplace add Catenaris-Labs/semantic-modeling-harness
 /plugin install semantic-modeling@semantic-modeling-harness
 ```
 
 Or as a Python package:
 
 ```bash
-pip install git+https://github.com/VeriInfra-Lab/semantic-modeling-harness
+pip install git+https://github.com/Catenaris-Labs/semantic-modeling-harness
 ```
 
 or, from a checkout, `pip install -e <checkout>`, run `<checkout>/bin/smh`, or
@@ -28,7 +28,7 @@ and depend on the copy in the model's `lakefile.toml`:
 ```toml
 [[require]]
 name = "smh"
-git = "https://github.com/VeriInfra-Lab/semantic-modeling-harness"
+git = "https://github.com/Catenaris-Labs/semantic-modeling-harness"
 subDir = "lean"
 ```
 

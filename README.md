@@ -467,7 +467,7 @@ On the Lean side, `Smh.serveMachine m observe` serves a shared machine: it repla
 The repository is also a Claude Code plugin, and its own marketplace. Installing it brings the skill and puts `smh` (`bin/smh`, which needs only `python3`) on the PATH of Claude's shell:
 
 ```
-/plugin marketplace add VeriInfra-Lab/semantic-modeling-harness
+/plugin marketplace add Catenaris-Labs/semantic-modeling-harness
 /plugin install semantic-modeling@semantic-modeling-harness
 ```
 

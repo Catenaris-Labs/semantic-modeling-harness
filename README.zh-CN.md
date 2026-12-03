@@ -467,7 +467,7 @@ Lean 这边，`Smh.serveMachine m observe` 负责提供共享状态机：对每�
 这个仓库本身也是一个 Claude Code 插件，同时也是它自己的插件市场。安装后会带上这个 skill，并把 `smh`（`bin/smh`，只需要 `python3`）放到 Claude 所用 shell 的 PATH 里：
 
 ```
-/plugin marketplace add VeriInfra-Lab/semantic-modeling-harness
+/plugin marketplace add Catenaris-Labs/semantic-modeling-harness
 /plugin install semantic-modeling@semantic-modeling-harness
 ```
 

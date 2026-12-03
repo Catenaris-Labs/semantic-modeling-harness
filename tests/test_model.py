@@ -188,7 +188,7 @@ class ModelStatusTest(unittest.TestCase):
             self.assertIsNone(made["smh"])
             self.assertEqual(made["lib"], "SharedDomain")
             with open(os.path.join(tmp, "shared-domain", "lakefile.toml"), encoding="utf-8") as f:
-                self.assertIn('git = "https://github.com/VeriInfra-Lab/semantic-modeling-harness"', f.read())
+                self.assertIn('git = "https://github.com/Catenaris-Labs/semantic-modeling-harness"', f.read())
             with open(os.path.join(tmp, "shared-domain", "lean-toolchain"), encoding="utf-8") as f:
                 self.assertEqual(f.read().strip(), model_mod.LEAN_TOOLCHAIN)
 

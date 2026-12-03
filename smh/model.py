@@ -614,7 +614,7 @@ def init(directory: str, smh_path: Optional[str] = None, name: Optional[str] = N
                 toolchain = f.read().strip() or toolchain
     else:
         require = ('[[require]]\nname = "smh"\n'
-                   'git = "https://github.com/VeriInfra-Lab/semantic-modeling-harness"\nsubDir = "lean"\n')
+                   'git = "https://github.com/Catenaris-Labs/semantic-modeling-harness"\nsubDir = "lean"\n')
     os.makedirs(directory, exist_ok=True)
     files = {
         "lakefile.toml": f'name = "{pkg_name}"\ndefaultTargets = ["{lib}"]\n\n{require}\n'
