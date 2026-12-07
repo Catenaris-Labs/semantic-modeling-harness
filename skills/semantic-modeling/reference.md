@@ -40,7 +40,7 @@ Use the Lean version in `lean/lean-toolchain`.
 |---|---|
 | `smh count <domain>` | Number of cases, or `infinite` (also above 10^100 cases, as deep recursive types and long sequences reach; such domains are sampled). |
 | `smh enumerate <domain> [--sample N --seed S]` | Print cases, one per line, as smh sends them: `{"id": 0, "input": {...}}`. |
-| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--baseline REPORT] [--no-shrink] [--fail-fast] [--batch N] [--jobs N] [--timeout SECONDS] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE] [--observe FIELDS]` | Check implementations. The overrides replace the config's entries (an empty one, `--precondition ""`, removes it); commands still run in the config's directory, `--domain` is relative to where you run smh. |
+| `smh check <config> [--only NAME...] [--show K] [--report FILE] [--sample N --seed S] [--baseline REPORT] [--no-shrink] [--fail-fast] [--batch N] [--jobs N] [--timeout SECONDS] [--semantics CMD] [--judge CMD] [--precondition CMD] [--domain FILE] [--observe FIELDS] [--coverage FILE[:START-END] \| --coverage @LIST]... [--coverage-object FILE]...` | Check implementations. The overrides replace the config's entries (an empty one, `--precondition ""`, removes it); commands still run in the config's directory, `--domain` is relative to where you run smh. `--coverage` reports the lines of those files each implementation ran (G: Coverage). |
 | `smh mutate <config> [--impl NAME] (--source FILE[:START-END] \| --source @LIST \| --patch DIFF)... [--build CMD] [--max N] [--min-score PCT] [--baseline REPORT] [--no-shrink \| --shrink-all] [--report FILE]`, plus the sampling, `--batch`, `--jobs`, `--timeout` and override options of `check` | Mutation testing; see below. |
 | `smh trace pin\|check <trace.json> --root <dir> [--force]` | Pin or check source-span hashes; see G: Tracing. |
 | `smh trace view <trace.json> --root <dir> [--model PATH] [--rules FILE] [--out FILE]` | HTML page: each source span next to its Lean definitions; see G: Tracing. |
@@ -294,7 +294,10 @@ run for minutes. Subjects run with `PYTHONDONTWRITEBYTECODE=1`, so a stale
 ```
 
 `mode` is `exhaustive`, `sample` (part of a finite domain) or `random` (an
-infinite domain). `mismatchCount` and `rejectionCount` are exact; at most
+infinite domain). With `--coverage`, `run.coverage` lists the specs and each
+result has `coverage`: `{"code": 44, "run": 41, "percent": 93.2, "files":
+[{"path", "lines", "loaded", "code", "run", "notRun": ["12", "30-31"]}],
+"notes": [...]}`, counted over the files the implementation loaded. `mismatchCount` and `rejectionCount` are exact; at most
 10,000 of each are kept (`truncated`). Each mismatch has `input`,
 `semantics`, `implementation`, `at` (where they first differ) and, when
 shrunk, `shrunk` with the same fields. With a baseline, results also have
@@ -957,6 +960,38 @@ across units can even be stated.
   and those its declarations cite in comments (`-- R4a`), so cite rule
   identifiers in the model's comments.
 
+## G: Coverage
+
+`smh check --coverage FILE[:START-END]` (repeatable, `@LIST` for a file of
+specs) reports, per implementation, how many lines with code in those spans
+the checked cases ran, and which did not run. Give it the spans in
+`trace.json`, the code the model was written from.
+
+- Python: measured as it runs (a `sitecustomize` smh puts first on
+  PYTHONPATH; one already on the path still runs). Not measured under
+  `python -I`, `-S` or `-E`. The module's docstring and `def` lines count
+  as run when the module loads.
+- JavaScript and TypeScript run by Node: Node's own coverage
+  (NODE_V8_COVERAGE). Lines that are only TypeScript types do not count.
+- C, C++, Rust and other LLVM languages: build the code under test with
+  source-based coverage (`clang -fprofile-instr-generate -fcoverage-mapping`,
+  `RUSTFLAGS="-C instrument-coverage"`; `-O0` keeps lines apart) and name
+  the built binary or library with `--coverage-object`. smh sets
+  LLVM_PROFILE_FILE and reads the profile with `llvm-profdata` and
+  `llvm-cov` (from the PATH, Xcode, or Rust's `llvm-tools` component, which
+  must match the compiler's LLVM version). Coverage builds are slower:
+  measure in a separate run, not in the one you mutate.
+- Coverage is by line: a line whose condition ran counts as run even if the
+  `return` after it on the same line did not. Shrinking's extra runs count
+  too: they are checked cases.
+- Every line not run is a finding: widen the domain or add the operation
+  that reaches it, or say why no input through this interface can (dead
+  code, a defensive branch the types rule out). A line not run cannot be
+  checked, and its mutants survive as "not reached".
+- Coverage says what ran, not what was compared: a line can run and its
+  result still go unobserved. The mutation score measures that; report
+  both.
+
 ## G: Triage
 
 - Watch for `true` vs `1` (compared strictly), a missing field vs `null`,
@@ -1025,8 +1060,11 @@ across units can even be stated.
    `smh mutate` prints survivors grouped by these diagnoses. A model that
    accepts any error where the code must fail lets mutants that crash
    (deleted assignments raising `NameError`) survive: compare the error class.
-   Report both scores and every survivor; a surviving realistic bug matters
-   more than a generated one.
+   Report both scores, each as detected of valid with its counts (killed,
+   crashed, timeout, fixes-known; survived; and the equivalent and invalid
+   left out), and every survivor; a surviving realistic bug matters more
+   than a generated one. Run the patches and the generated mutants
+   separately, so each score is its own.
 
 ## G: Proving the specification
 

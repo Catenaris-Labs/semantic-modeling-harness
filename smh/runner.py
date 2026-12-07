@@ -91,7 +91,8 @@ def _text(data: Any) -> str:
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
 
 
-def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], timeout: float) -> _Run:
+def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], timeout: float,
+              env: Optional[Dict[str, str]] = None) -> _Run:
     # ASCII escapes keep every input on one line for any reader: Python's
     # str.splitlines() and Node's readline also end lines at U+2028, U+2029
     # and other characters that may appear raw in JSON strings.
@@ -102,7 +103,7 @@ def _run_once(command: str, cases: List[Dict[str, Any]], cwd: Optional[str], tim
         # Its own process group, so a timeout also stops what it started (a
         # launcher such as `cargo run` or `npx` leaves the real program behind).
         proc = subprocess.Popen(shlex.split(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, cwd=cwd, start_new_session=True)
+                                stderr=subprocess.PIPE, cwd=cwd, env=env, start_new_session=True)
     except OSError as e:
         raise SubjectError(f"cannot start subject {command!r}: {e}", "start") from e
     try:
@@ -158,10 +159,10 @@ def _tail(stderr: str, lines: int = 20) -> str:
 
 
 def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str],
-                  timeout: float) -> Tuple[str, Optional[Dict[str, Any]]]:
+                  timeout: float, env: Optional[Dict[str, str]] = None) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Narrow a crash down to one case, by running halves of the cases again."""
     def crashes(sub: List[Dict[str, Any]]) -> bool:
-        return _run_once(command, sub, cwd, timeout).returncode != 0
+        return _run_once(command, sub, cwd, timeout, env).returncode != 0
 
     suspects = cases
     runs = 0
@@ -186,20 +187,22 @@ def _locate_crash(command: str, cases: List[Dict[str, Any]], cwd: Optional[str],
 def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str] = None,
                 timeout: float = DEFAULT_TIMEOUT,
                 answer_keys: Sequence[str] = ("output", "error"),
-                locate: bool = True, jobs: Optional[int] = None) -> Dict[int, Dict[str, Any]]:
+                locate: bool = True, jobs: Optional[int] = None,
+                env: Optional[Dict[str, str]] = None) -> Dict[int, Dict[str, Any]]:
     """Feed every case to `command` and return its answers keyed by case id.
 
     Each answer must carry an "id" and at least one of `answer_keys`. With
     `locate`, a crash is narrowed down to the case that causes it (this runs
     the subject again on parts of the cases). Large runs are split into
-    chunks run at once (`jobs`, default from set_jobs).
+    chunks run at once (`jobs`, default from set_jobs). `env` replaces the
+    subject's environment (coverage sets it).
     """
     case_list: List[Dict[str, Any]] = list(cases)
     parts = chunks(case_list, _jobs if jobs is None else jobs)
     if len(parts) == 1:
-        return _run_chunk(command, case_list, cwd, timeout, answer_keys, locate)
+        return _run_chunk(command, case_list, cwd, timeout, answer_keys, locate, env)
     with ThreadPoolExecutor(max_workers=len(parts)) as pool:
-        futures = [pool.submit(_run_chunk, command, part, cwd, timeout, answer_keys, locate) for part in parts]
+        futures = [pool.submit(_run_chunk, command, part, cwd, timeout, answer_keys, locate, env) for part in parts]
     answers: Dict[int, Dict[str, Any]] = {}
     for f in futures:              # the first failing chunk in case order is reported
         answers.update(f.result())
@@ -207,8 +210,9 @@ def run_subject(command: str, cases: Iterable[Dict[str, Any]], cwd: Optional[str
 
 
 def _run_chunk(command: str, case_list: List[Dict[str, Any]], cwd: Optional[str], timeout: float,
-               answer_keys: Sequence[str], locate: bool) -> Dict[int, Dict[str, Any]]:
-    run = _run_once(command, case_list, cwd, timeout)
+               answer_keys: Sequence[str], locate: bool,
+               env: Optional[Dict[str, str]] = None) -> Dict[int, Dict[str, Any]]:
+    run = _run_once(command, case_list, cwd, timeout, env)
 
     if run.returncode is None:
         answered = _answered_ids(run.stdout)
@@ -222,7 +226,7 @@ def _run_chunk(command: str, case_list: List[Dict[str, Any]], cwd: Optional[str]
         msg = f"subject {command!r} exited with {run.returncode}"
         culprit = None
         if locate and len(case_list) > 1:
-            where, culprit = _locate_crash(command, case_list, cwd, timeout)
+            where, culprit = _locate_crash(command, case_list, cwd, timeout, env)
             msg += "; " + where
         elif len(case_list) == 1:
             culprit = case_list[0]

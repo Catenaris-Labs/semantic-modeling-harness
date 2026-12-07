@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import __version__, baseline as baseline_mod, model as model_mod, mutate as mutate_mod, runner, trace as trace_mod
 from . import view as view_mod
-from . import recorded as recorded_mod, workspace as workspace_mod
+from . import coverage as coverage_mod, recorded as recorded_mod, workspace as workspace_mod
 from .check import Checker, size_of
 from .precondition import Precondition, Stats, batches, valid_batches, valid_cases
 from .domain import Domain, DomainError
@@ -314,6 +314,24 @@ def cmd_check(args: argparse.Namespace) -> int:
     baseline = baseline_mod.load(args.baseline)
     if baseline is not None:
         _warn_missing_baseline(baseline, names)
+    if args.coverage_object and not args.coverage:
+        raise ValueError("--coverage-object needs --coverage: the source files to measure")
+    collector = (coverage_mod.Collector(coverage_mod.targets_from(args.coverage), args.coverage_object or [])
+                 if args.coverage else None)
+    try:
+        return _check(args, st, names, shrink, baseline, collector)
+    finally:
+        if collector is not None:
+            collector.close()
+
+
+def _check(args: argparse.Namespace, st: _Setup, names: List[str], shrink: bool,
+           baseline: Any, collector: Optional["coverage_mod.Collector"]) -> int:
+    config, checker = st.config, st.checker
+    measured = [n for n in names if config["implementations"][n] != recorded_mod.RECORDED]
+    if collector is not None:
+        for name in measured:
+            checker.envs[config["implementations"][name]] = collector.env(config["implementations"][name])
     results: Dict[str, Dict[str, Any]] = {}
     total = 0
     stop = False
@@ -351,7 +369,8 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     failed = False
     report: Dict[str, Any] = {"run": {**_run_info(args, st, total), "shrink": shrink,
-                                      "baseline": os.path.abspath(args.baseline) if args.baseline else None},
+                                      "baseline": os.path.abspath(args.baseline) if args.baseline else None,
+                                      "coverage": args.coverage or None},
                               "results": {}}
     for name, res in results.items():
         mismatches, rejected = res["mismatches"], res["rejections"]
@@ -396,6 +415,15 @@ def cmd_check(args: argparse.Namespace) -> int:
             sep = ", on" if len(passed) > 1 else " on"
             note = f" ({known} known differences from the baseline)" if known else ""
             print(f"ok        {name}: {' and '.join(passed)}{sep} {scope}{note}")
+    if collector is not None:
+        # Measured over the whole run, shrinking included: every case run was checked.
+        for name in measured:
+            if name not in results:
+                continue
+            cov = collector.result(results[name]["command"])
+            results[name]["coverage"] = cov
+            for line in coverage_mod.summary(name, cov):
+                print(line)
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
             f.write(_json(report, indent=2) + "\n")
@@ -787,6 +815,13 @@ def main(argv: List[str] = None) -> int:
     p.add_argument("--fail-fast", action="store_true",
                    help="stop at the first implementation that fails, without shrinking "
                         "(for quick runs in CI)")
+    p.add_argument("--coverage", action="append", metavar="FILE[:START-END]",
+                   help="report which lines of this source file (optionally only lines START-END) the checked "
+                        "cases ran (repeatable; @LIST reads specs from a file). Python and Node are measured "
+                        "as they are; compiled code needs LLVM source-based coverage and --coverage-object")
+    p.add_argument("--coverage-object", action="append", metavar="FILE",
+                   help="an instrumented binary or library holding the --coverage code built with LLVM "
+                        "source-based coverage (repeatable)")
     add_sampling(p)
     p.set_defaults(func=cmd_check)
 

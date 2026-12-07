@@ -115,7 +115,7 @@ MISMATCH  javascript-buggy: 4 of 126 cases differ from the semantic model
 |---|---|
 | `smh count <domain>` | 输入空间一共有多少种情况，无限时输出 `infinite`。 |
 | `smh enumerate <domain>` | 把所有情况打印出来，每行一个。 |
-| `smh check <config>` | 用语义模型和/或判定器检查各个实现，报告不一致的地方。 |
+| `smh check <config> [--coverage <file>[:lines]]` | 用语义模型和/或判定器检查各个实现，报告不一致的地方；加 `--coverage` 时还报告检查跑到了代码的哪些行。 |
 | `smh mutate <config> --source <file>[:lines]` | 衡量检查有多强：代码上的小改动能被抓住多少。 |
 | `smh trace pin\|check <file> --root <dir>` | 记录或检查语义模型对应的源码片段有没有变。 |
 | `smh trace view <file> --root <dir>` | 生成一个 HTML 页面，把每段被追踪的源码和照着它写的 Lean 定义左右对照显示。 |
@@ -392,6 +392,15 @@ mutants   c: the check kills 2 of 3 valid mutants (67%) on all 126 cases
 - `--min-score PERCENT` 让得分低于阈值时退出码为 1；`--report` 记录每个变异体、它的结果、杀死它的输入以及可达性诊断。
 - 每个被抓住的手写 bug 都会附上一个能显示它的输入；在随机用例里，这个输入会被收缩，通常就是可以直接写进报告的最小例子（`--no-shrink` 关闭，`--shrink-all` 让自动生成的变异体也收缩）。
 
+**行覆盖率。** mutation score 说明检查能不能发现代码被改动；覆盖率说明被检查的 case 到底跑到了哪些代码。`smh check --coverage FILE[:START-END]` 按实现报告这些范围里有代码的行跑到了多少，并列出没跑到的行：
+
+```
+coverage  python: 7 of 9 lines with code ran (77.8%) in lib.py
+          not run in lib.py: lines 8, 13
+```
+
+Python 直接测量，JavaScript 和 TypeScript 用 Node 自带的覆盖率；C、C++ 和 Rust 需要用 LLVM 的 source-based coverage 编译，并用 `--coverage-object` 指出编出来的文件。没跑到的行就检查不到：扩大 domain 直到它被跑到，或者说明为什么没有输入能到达它。报告里两个数都要给：被追踪代码的覆盖率，和 mutation score。
+
 ## 追踪源码变化
 
 语义模型是照着某个版本的源码写的。源码一改，语义模型可能就过时了。`trace.json` 记录每个语义模型定义对应哪个文件的哪几行：
@@ -493,6 +502,7 @@ smh 用来做什么，以及刻意不做什么：
 - 有限输入空间的穷举和抽样；无限输入空间的随机生成，带边界值。
 - 语义模型与实现的对照检查（计算模式），以及判定器检查（判定模式）。
 - 随机用例中反例的收缩。
+- 检查期间被测代码的行覆盖率（`--coverage`）：Python、JavaScript 和 TypeScript 直接测量，C、C++ 和 Rust 通过 LLVM 覆盖率构建。
 - 变异测试（`smh mutate`）：自动生成的变异体和手写的 bug patch；无效和等价的变异体不计入得分，每个存活的变异体都有可达性诊断。
 - 对操作序列的有状态检查，报告第一个出错的步骤。
 - 把 Lean 定义作为语义模型和判定器运行（`lean/`），带已证明的示例。

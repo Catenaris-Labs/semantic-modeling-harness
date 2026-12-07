@@ -164,11 +164,15 @@ and say what will not be detected. Name the Lean declarations in each entry
 for a reviewer. → G: Tracing
 
 #### 7. Check
-`smh check smh.json --report report.json`. Exit 0 agrees, 1 has
-counterexamples, 2 means the check could not be completed: never a pass; fix
-it first. A crash names the input that causes it (often a bug worth
-reporting); "the cases affect each other" means a probe keeps state between
-cases. Keep the report: it records what was checked.
+`smh check smh.json --coverage @spans.txt --report report.json`, where
+`spans.txt` lists the traced source spans (`FILE:START-END`, one per line).
+Exit 0 agrees, 1 has counterexamples, 2 means the check could not be
+completed: never a pass; fix it first. A crash names the input that causes it
+(often a bug worth reporting); "the cases affect each other" means a probe
+keeps state between cases. Keep the report: it records what was checked.
+`--coverage` reports which lines of the spans the cases ran; read every line
+not run: widen the domain until the cases reach it, or say why no input can.
+Compiled code needs an LLVM coverage build. → G: Coverage
 - **Several implementations:** every difference from the model is a result
   for the user, even when each implementation documents its own behavior;
   count how they differ from each other with one probe as `--semantics`.
@@ -243,11 +247,15 @@ the implementations disagree with each other. Include:
 - the specification: each rule with its source, and its theorem: proved,
   failed (with the Lean counterexample and its reproduction on the real
   code), or `sorry`;
-- coverage: cases, mode, seed, observed fields, bounds, stubs;
+- coverage: cases, mode, seed, observed fields, bounds, stubs; and line
+  coverage of the traced spans per implementation ("41 of 44 lines ran"),
+  with each line not run and why (or why it was not measured);
 - every check counterexample with its classification and evidence (each
   fixed in the model or the setup), so the model's accuracy is shown;
 - differences between implementations, with counts and smallest examples;
-- the failing wrong variant, the realistic bugs and mutants killed, and each
-  survivor classified;
+- the failing wrong variant; the mutation score of the realistic bugs and,
+  separately, of the generated mutants, each as detected of valid with the
+  counts behind it ("12 of 13; 1 survived; 3 equivalent and 2 invalid left
+  out"); and each survivor classified;
 - the questions you would have asked and the readings you chose;
 - what is not covered.

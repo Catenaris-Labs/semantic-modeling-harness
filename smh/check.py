@@ -37,6 +37,9 @@ class Checker:
         self.semantics_cmd = semantics_cmd
         self.judge_cmd = judge_cmd
         self.cwd = cwd
+        # The environment of each implementation's processes, by command
+        # (coverage sets it); others inherit smh's.
+        self.envs: Dict[str, Dict[str, str]] = {}
 
     def run_semantics(self, cases: List[Dict[str, Any]],
                       locate: bool = True) -> Optional[Dict[int, Dict[str, Any]]]:
@@ -57,7 +60,8 @@ class Checker:
         if impl_cmd == RECORDED:
             impl = {c["id"]: self.recorded.answers[c["id"]] for c in cases}
         else:
-            impl = run_subject(impl_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate)
+            impl = run_subject(impl_cmd, cases, cwd=self.cwd, timeout=self.timeout, locate=locate,
+                               env=self.envs.get(impl_cmd))
         mismatches = (diff(cases, semantics, impl, self.domain.observe, self.domain.tolerance,
                             self.domain.compare_errors)
                       if semantics is not None else [])

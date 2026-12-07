@@ -115,7 +115,7 @@ Exit codes: `0` everything agrees, `1` something disagrees, `2` the check could 
 |---|---|
 | `smh count <domain>` | How many cases the input domain has, or `infinite`. |
 | `smh enumerate <domain>` | Print every case, one per line. |
-| `smh check <config>` | Check each implementation against the semantic model and/or the judge, and report disagreements. |
+| `smh check <config> [--coverage <file>[:lines]]` | Check each implementation against the semantic model and/or the judge, and report disagreements; with `--coverage`, also which lines of the code the cases ran. |
 | `smh mutate <config> --source <file>[:lines]` | Measure how strong a check is: how many small changes to the code it catches. |
 | `smh trace pin\|check <file> --root <dir>` | Record, or check for changes in, the source spans a semantic model was written from. |
 | `smh trace view <file> --root <dir>` | Write an HTML page showing each traced source span next to the Lean definitions written from it. |
@@ -392,6 +392,15 @@ The gate's domain has at most two guards, so a bug that ignores the third cannot
 - `--min-score PERCENT` makes the exit code 1 below a threshold; `--report` writes every mutant, its outcome, an input that killed it, and the reach diagnosis.
 - Each hand-written bug that is caught is printed with an input that shows it; among random cases that input is shrunk, so it is usually the minimal example to report (`--no-shrink` to skip, `--shrink-all` to shrink for generated mutants too).
 
+**Line coverage.** The mutation score says whether the check notices changes; coverage says which code the checked cases ran at all. `smh check --coverage FILE[:START-END]` reports, per implementation, how many lines with code in those spans ran and lists those that did not:
+
+```
+coverage  python: 7 of 9 lines with code ran (77.8%) in lib.py
+          not run in lib.py: lines 8, 13
+```
+
+Python is measured as it runs, JavaScript and TypeScript through Node's own coverage; C, C++ and Rust need a build with LLVM's source-based coverage, named with `--coverage-object`. A line that never runs cannot be checked: widen the domain until it runs, or say why no input can reach it. Reports should give both numbers: coverage of the traced code, and the mutation score.
+
 ## Tracking source changes
 
 A semantic model is written from one version of the source. When the source changes, the model may be out of date. `trace.json` records which lines of which file each semantic model definition corresponds to:
@@ -493,6 +502,7 @@ What smh is for, and what it deliberately is not:
 - Finite domains, enumerated in full or sampled; infinite domains, generated at random with boundary values.
 - Checking implementations against a semantic model (compute mode), and with a judge (judge mode).
 - Shrinking counterexamples found among random cases.
+- Line coverage of the code under test during a check (`--coverage`): Python, JavaScript and TypeScript as they run, C, C++ and Rust through LLVM coverage builds.
 - Mutation testing (`smh mutate`): generated mutants and hand-written bug patches, with invalid and equivalent mutants left out of the score and a reach diagnosis for each survivor.
 - Stateful checks over sequences of operations, with the first differing step reported.
 - Running Lean definitions as semantic models and judges (`lean/`), with proved examples.
